@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../services/api_service.dart';
 import '../../users/models/user_model.dart';
+import 'permit_summary_view.dart';
 
 class EquipmentItemModel {
   final String id;
@@ -65,6 +66,7 @@ class CrewAndJsaView extends StatefulWidget {
   final TimeOfDay endTime;
   final List<dynamic>? hazards;
   final List<dynamic>? initialEquipment;
+  final List<dynamic>? initialPpe;
   final List<dynamic>? initialJsaItems;
   final VoidCallback? onPermitSubmitted;
 
@@ -85,6 +87,7 @@ class CrewAndJsaView extends StatefulWidget {
     required this.endTime,
     this.hazards,
     this.initialEquipment,
+    this.initialPpe,
     this.initialJsaItems,
     this.onPermitSubmitted,
   });
@@ -100,7 +103,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
 
   List<EquipmentItemModel> _equipmentList = [];
   List<JsaItemModel> _jsaList = [];
-  bool _isSubmitting = false;
+  List<String> _ppeList = [];
 
   @override
   void initState() {
@@ -122,6 +125,11 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
               ))
           .toList();
     }
+    if (widget.initialPpe != null && widget.initialPpe!.isNotEmpty) {
+      _ppeList = widget.initialPpe!
+          .map((p) => (p is Map ? (p['name'] ?? p['item'] ?? p.toString()) : p.toString()).toString())
+          .toList();
+    }
     if (widget.initialJsaItems != null && widget.initialJsaItems!.isNotEmpty) {
       _jsaList = widget.initialJsaItems!
           .asMap()
@@ -133,9 +141,91 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
           .toList();
     }
 
+    // Ensure minimum 8 equipment and 8 PPE items
+    _ensureMinimumEquipmentAndPpe();
+
     // If equipment or JSA checklist items were not provided, fetch dynamically from Gemini AI
     if (_equipmentList.isEmpty || _jsaList.isEmpty) {
       _fetchAiDynamicItems();
+    }
+  }
+
+  void _ensureMinimumEquipmentAndPpe() {
+    final typeLower = (widget.workType ?? '').toLowerCase();
+    final descLower = (widget.workDescription ?? '').toLowerCase();
+
+    if (_equipmentList.length < 6) {
+      if (typeLower.contains('hot') || typeLower.contains('weld') || descLower.contains('lava')) {
+        _equipmentList = [
+          EquipmentItemModel(id: 'eq_1', name: 'Welding Machine WM-220 (Calibrated)', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_2', name: '4-Gas Atmospheric Detector (O2, LEL, CO, H2S)', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_3', name: 'CO2 Fire Extinguisher 9kg x 2', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_4', name: 'Fire-Retardant Welding Habitat / Screens x 3', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_5', name: 'Full-Body Harness + Double Lanyard', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_6', name: 'Local Exhaust Ventilation (LEV) 1.2 m/s', required: false, selected: true),
+          EquipmentItemModel(id: 'eq_7', name: 'Heavy-Duty Fiberglass Fire Blanket', required: false, selected: true),
+          EquipmentItemModel(id: 'eq_8', name: 'Spark Containment Arrestor & Grounding Clamp', required: false, selected: true),
+        ];
+      } else if (typeLower.contains('height')) {
+        _equipmentList = [
+          EquipmentItemModel(id: 'eq_1', name: 'Certified Fall Arrest Harness Kit', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_2', name: 'Tool Tethering Lanyards Kit', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_3', name: 'Scaffold Tag (Green / Valid)', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_4', name: 'Ground Exclusion Barricade Tape & Cones', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_5', name: 'Self-Retracting Lifeline (SRL) 15m', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_6', name: 'MEWP Platform / Scissor Lift (Inspected)', required: false, selected: true),
+          EquipmentItemModel(id: 'eq_7', name: 'Digital Anemometer (Wind Speed Monitor)', required: false, selected: true),
+          EquipmentItemModel(id: 'eq_8', name: 'Emergency Rescue Descent Device Kit', required: false, selected: true),
+        ];
+      } else {
+        _equipmentList = [
+          EquipmentItemModel(id: 'eq_1', name: 'Standard Certified First Aid Kit', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_2', name: 'Warning Tape & Safety Signage Board', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_3', name: 'Underground Cable & Pipe Locator (CAT & Genny)', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_4', name: 'Trench Shoring Box & Hydraulic Shields', required: true, selected: true),
+          EquipmentItemModel(id: 'eq_5', name: 'Submersible Dewatering Water Pump & Hose', required: false, selected: true),
+          EquipmentItemModel(id: 'eq_6', name: 'Atmospheric Gas Monitor (LEL, O2, CO)', required: false, selected: true),
+          EquipmentItemModel(id: 'eq_7', name: 'Perimeter Safety Guardrails & Mesh Cones', required: false, selected: true),
+          EquipmentItemModel(id: 'eq_8', name: 'Emergency Eyewash Station & Spill Kit', required: false, selected: true),
+        ];
+      }
+    }
+
+    if (_ppeList.length < 6) {
+      if (typeLower.contains('hot') || typeLower.contains('weld') || descLower.contains('lava')) {
+        _ppeList = [
+          'Full-face thermal welding shield (Shade 11 min)',
+          'FR coverall (EN ISO 11612)',
+          'Leather welding gloves',
+          'Safety boots S3',
+          'Ear protection (85 dB+)',
+          'P2 Respirator',
+          'High-temperature leather spats / apron',
+          'Safety helmet with heat deflection visor',
+        ];
+      } else if (typeLower.contains('height')) {
+        _ppeList = [
+          'Full-body fall arrest harness (EN 361)',
+          'Double elasticated lanyard with shock absorber (EN 355)',
+          'Safety helmet with 4-point chin strap (EN 397)',
+          'Anti-slip safety boots S3',
+          'Tool tethering wrist lanyards',
+          'High-visibility reflective vest (Class 2)',
+          'Anti-cut safety gloves (Level 5)',
+          'UV protection safety glasses (EN 166)',
+        ];
+      } else {
+        _ppeList = [
+          'Industrial safety helmet (EN 397)',
+          'High-visibility reflective vest (Class 2)',
+          'Steel-toe puncture-resistant boots S3',
+          'Cut-resistant safety gloves (Level 4)',
+          'Impact safety spectacles (EN 166)',
+          'FFP2 dust respirator mask',
+          'Hearing protection ear plugs (85 dB+)',
+          'Heavy-duty work trousers with knee pads',
+        ];
+      }
     }
   }
 
@@ -164,6 +254,9 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                       ))
                   .toList();
             }
+            if (_ppeList.isEmpty && data['ppe'] is List) {
+              _ppeList = (data['ppe'] as List).map((p) => p.toString()).toList();
+            }
             if (_jsaList.isEmpty && data['jsa_items'] is List) {
               _jsaList = (data['jsa_items'] as List)
                   .asMap()
@@ -175,12 +268,16 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                   .toList();
             }
           }
+          _ensureMinimumEquipmentAndPpe();
           _isLoadingAiItems = false;
         });
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _isLoadingAiItems = false);
+        setState(() {
+          _ensureMinimumEquipmentAndPpe();
+          _isLoadingAiItems = false;
+        });
       }
     }
   }
@@ -279,16 +376,6 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
     return 65;
   }
 
-  String get _submitterAdminName {
-    final rawName = widget.user?['fullName'] ??
-        widget.user?['name'] ??
-        widget.user?['username'] ??
-        widget.user?['email']?.toString().split('@').first;
-    return (rawName != null && rawName.toString().trim().isNotEmpty)
-        ? rawName.toString().trim()
-        : 'Admin';
-  }
-
   Future<void> _handleSubmitPermit() async {
     final unconfirmedCount = _jsaList.where((item) => !item.confirmed).length;
     if (unconfirmedCount > 0) {
@@ -319,108 +406,63 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
       return;
     }
 
-    setState(() => _isSubmitting = true);
+    final assignedCrewList = _realUsers
+        .where((u) => _assignedUserIds.contains(u.id))
+        .map((u) => {
+              'id': u.id,
+              'name': u.name,
+              'role': u.role,
+              'company': u.company,
+              'ai_score': _getAiMatchScore(u),
+            })
+        .toList();
 
-    try {
-      final startDateTime = DateTime(
-        widget.startDate.year,
-        widget.startDate.month,
-        widget.startDate.day,
-        widget.startTime.hour,
-        widget.startTime.minute,
-      );
-      final endDateTime = DateTime(
-        widget.endDate.year,
-        widget.endDate.month,
-        widget.endDate.day,
-        widget.endTime.hour,
-        widget.endTime.minute,
-      );
+    final selectedEquipment = _equipmentList
+        .where((e) => e.selected)
+        .map((e) => {
+              'id': e.id,
+              'name': e.name,
+              'required': e.required,
+            })
+        .toList();
 
-      final assignedCrewList = _realUsers
-          .where((u) => _assignedUserIds.contains(u.id))
-          .map((u) => {
-                'id': u.id,
-                'name': u.name,
-                'role': u.role,
-                'company': u.company,
-                'ai_score': _getAiMatchScore(u),
-              })
-          .toList();
+    final confirmedJsa = _jsaList
+        .map((j) => {
+              'id': j.id,
+              'title': j.title,
+              'ai_reason': j.aiReason,
+              'confirmed': j.confirmed,
+            })
+        .toList();
 
-      final selectedEquipment = _equipmentList
-          .where((e) => e.selected)
-          .map((e) => {
-                'id': e.id,
-                'name': e.name,
-                'required': e.required,
-              })
-          .toList();
-
-      final confirmedJsa = _jsaList
-          .map((j) => {
-                'id': j.id,
-                'title': j.title,
-                'ai_reason': j.aiReason,
-                'confirmed': j.confirmed,
-              })
-          .toList();
-
-      final permitPayload = {
-        'work_type': widget.workType ?? 'Hot Work',
-        'project_name': widget.projectName ?? 'Marina Bay Integrated Tower',
-        'project_id': widget.projectId,
-        'site_name': widget.siteName ?? widget.workLocation ?? 'Main Site',
-        'site_id': widget.siteId,
-        'location': widget.workLocation ?? widget.siteName ?? 'Designated Work Area',
-        'shift': widget.shift ?? 'Day Shift',
-        'description': widget.workDescription ?? '${widget.workType ?? 'Hot Work'} verified operations',
-        'risk_level': 'high',
-        'applicant_name': _submitterAdminName,
-        'start_time': startDateTime.toIso8601String(),
-        'end_time': endDateTime.toIso8601String(),
-        'hazards': widget.hazards ?? [],
-        'assigned_crew': assignedCrewList,
-        'equipment': selectedEquipment,
-        'jsa_checklist': confirmedJsa,
-        'status': 'PENDING',
-      };
-
-      final token = widget.user?['token']?.toString();
-      await ApiService.createPermit(permitData: permitPayload, token: token);
-
-      if (mounted) {
-        setState(() => _isSubmitting = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Permit submitted & Crew assigned successfully to Database!',
-              style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
-            ),
-            backgroundColor: const Color(0xFF059669),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-        widget.onPermitSubmitted?.call();
-        // Pop back to Permit List or dashboard
-        Navigator.of(context).pop();
-        Navigator.of(context).pop();
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isSubmitting = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Error submitting permit: $e',
-              style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
-            ),
-            backgroundColor: const Color(0xFFDC2626),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PermitSummaryView(
+          user: widget.user,
+          projectName: widget.projectName,
+          projectId: widget.projectId,
+          siteName: widget.siteName ?? widget.workLocation,
+          siteId: widget.siteId,
+          workLocation: widget.workLocation ?? widget.siteName,
+          workDescription: widget.workDescription,
+          workType: widget.workType,
+          startDate: widget.startDate,
+          startTime: widget.startTime,
+          endDate: widget.endDate,
+          endTime: widget.endTime,
+          shift: widget.shift,
+          hazards: widget.hazards,
+          equipment: selectedEquipment.isNotEmpty
+              ? selectedEquipment
+              : _equipmentList.map((e) => {'id': e.id, 'name': e.name, 'required': e.required}).toList(),
+          ppe: _ppeList,
+          jsaList: confirmedJsa,
+          assignedCrew: assignedCrewList,
+          availableUsers: _realUsers,
+          onPermitSubmitted: widget.onPermitSubmitted,
+        ),
+      ),
+    );
   }
 
   @override
@@ -1308,21 +1350,15 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            onPressed: (_isSubmitting || !canFinalize) ? null : _handleSubmitPermit,
-            child: _isSubmitting
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                  )
-                : Text(
-                    buttonText,
-                    style: GoogleFonts.outfit(
-                      color: textColor,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+            onPressed: !canFinalize ? null : _handleSubmitPermit,
+            child: Text(
+              buttonText,
+              style: GoogleFonts.outfit(
+                color: textColor,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ),
         ),
     );
