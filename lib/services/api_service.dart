@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
 import '../dashboards/models/dashboard_stats_model.dart';
 import '../projects/models/project_model.dart';
@@ -22,6 +23,18 @@ class ApiService {
   ];
 
   static String baseUrl = 'http://127.0.0.1:5000/api/v1';
+
+  static void initFromEnv() {
+    try {
+      final envUrl = dotenv.env['API_BASE_URL'];
+      if (envUrl != null && envUrl.trim().isNotEmpty) {
+        baseUrl = envUrl.trim();
+        debugPrint('[ApiService] Loaded baseUrl from .env: $baseUrl');
+      }
+    } catch (e) {
+      debugPrint('[ApiService] Failed to read .env: $e');
+    }
+  }
 
   // Global reactive notifiers to instantly broadcast changes across the app with 0 manual refresh
   static final ValueNotifier<int> dataChangeNotifier = ValueNotifier<int>(0);
@@ -304,6 +317,32 @@ class ApiService {
       }
     } catch (e) {
       debugPrint('Error generating permit checklist: $e');
+    }
+    return null;
+  }
+
+  // ----------------------------------------------------
+  // PERMITS: AI CLASSIFY JOB DESCRIPTION (GEMINI LLM)
+  // ----------------------------------------------------
+  static Future<Map<String, dynamic>?> classifyJobWithAi({
+    required String text,
+    String? token,
+  }) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/permits/classify-job'),
+        body: {'text': text},
+        token: token,
+        timeout: const Duration(seconds: 10),
+      );
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic> && decoded['data'] is Map<String, dynamic>) {
+          return Map<String, dynamic>.from(decoded['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] classifyJobWithAi error: $e');
     }
     return null;
   }

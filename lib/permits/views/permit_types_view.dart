@@ -236,6 +236,9 @@ class _PermitTypesViewState extends State<PermitTypesView> {
       'Steel-toe puncture-resistant safety boots',
       'High-visibility reflective safety vest',
       'Industrial hard hat with chin strap',
+      'FFP2 / P3 Respiratory protection mask',
+      'Hearing protection ear defenders (85 dB+)',
+      'Arc-rated / Flame-retardant safety coverall',
     ];
     _allHazards = [
       _HazardModel(
@@ -642,6 +645,7 @@ class _PermitTypesViewState extends State<PermitTypesView> {
           endTime: _endTime,
           hazards: hazardsList,
           initialEquipment: _dynamicEquipment,
+          initialPpe: _ppeList,
           initialJsaItems: _dynamicJsaItems,
         ),
       ),
