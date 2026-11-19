@@ -6,8 +6,7 @@ import '../more_options/more_profile_view.dart';
 import 'navbar/home_navbar.dart';
 
 import '../dashboards/admin_dashboard_view.dart';
-import '../dashboards/engineer_dashboard_view.dart';
-import '../dashboards/technician_dashboard_view.dart';
+import '../dashboards/worker_dashboard_view.dart';
 import '../dashboards/widgets/company_admin_drawer.dart';
 import '../projects/views/projects_view.dart';
 import '../users/views/users_view.dart';
@@ -18,7 +17,6 @@ import '../permits/views/ai_permit_generator_view.dart';
 import '../subcons/views/subcontractors_view.dart';
 import '../more_options/loa/letter_of_appointment_view.dart';
 import '../more_options/gate_pass/gate_epass_view.dart';
-import '../more_options/toolbox/toolbox_meeting_view.dart';
 import '../more_options/toolbox/toolbox_talk_view.dart';
 import '../more_options/equipment/plant_and_equipment_view.dart';
 import '../more_options/inspections/site_desk_inspection_view.dart';
@@ -32,6 +30,8 @@ import '../more_options/permit_approval/permit_approvals_view.dart';
 import '../more_options/documents/document_types_view.dart';
 import '../shifts/views/work_shifts_view.dart';
 import '../sites/views/sites_view.dart';
+import '../more_options/toolbox/admin/toolbox_meeting_picker_view.dart';
+import '../more_options/toolbox/worker/worker_toolbox_meetings_view.dart';
 
 class HomeScreen extends StatefulWidget {
   final Map<String, dynamic>? user;
@@ -346,14 +346,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
 
       if (lower.contains('toolbox meeting') || lower.contains('toolbox') || lower.contains('tbm')) {
-        _selectedMenuItem = 'Toolbox Meetings';
+        _selectedMenuItem = 'Toolbox Meeting';
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => ToolboxMeetingView(
-              user: widget.user,
-              onBack: () => Navigator.of(context).pop(),
-              onItemSelected: (selected) => _handleMenuSelection(selected),
-            ),
+            // Admins first pick an open meeting to continue, or start a new one
+            builder: (_) => _isSuperAdmin
+                ? ToolboxMeetingPickerView(
+                    user: widget.user,
+                    onBack: () => Navigator.of(context).pop(),
+                    onItemSelected: (selected) => _handleMenuSelection(selected),
+                  )
+                : WorkerToolboxMeetingsView(
+                    user: widget.user,
+                    onBack: () => Navigator.of(context).pop(),
+                  ),
           ),
         ).then((_) {
           if (mounted) {
@@ -543,22 +549,23 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Widget _buildHomeView() {
-    final role = (widget.user?['role'] ?? widget.user?['roleName'] ?? '').toString().toLowerCase();
+  bool get _isSuperAdmin {
+    if (widget.user == null) return false;
+    final signinRole = (widget.user!['signinRole'] ?? widget.user!['signin_role_name'] ?? '').toString().trim().toLowerCase();
+    final role = (widget.user!['role'] ?? widget.user!['roleName'] ?? '').toString().trim().toLowerCase();
+    return signinRole.contains('superadmin') ||
+        signinRole == 'admin' ||
+        role.contains('superadmin') ||
+        role.contains('company admin');
+  }
 
-    if (role.contains('engineer')) {
-      return EngineerDashboardView(
+  Widget _buildHomeView() {
+    if (!_isSuperAdmin) {
+      return WorkerDashboardView(
         user: widget.user,
-        onNavigateTab: _onTabSelected,
         onProfilePressed: () => _onTabSelected(7),
         onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
-      );
-    } else if (role.contains('technician')) {
-      return TechnicianDashboardView(
-        user: widget.user,
-        onNavigateTab: _onTabSelected,
-        onProfilePressed: () => _onTabSelected(7),
-        onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
+        onOpenToolbox: () => _handleMenuSelection('Toolbox Meeting'),
       );
     }
 
@@ -643,7 +650,11 @@ class _HomeScreenState extends State<HomeScreen> {
         SafeArea(
           top: true,
           bottom: false,
-          child: ProfileContent(user: widget.user),
+          child: ProfileContent(
+            user: widget.user,
+            onBack: () => _onTabSelected(0),
+            onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
+          ),
         ),
       ],
     );
@@ -663,13 +674,17 @@ class _HomeScreenState extends State<HomeScreen> {
         },
       ),
       body: _buildBody(),
-      bottomNavigationBar: HomeNavBar(
-        currentIndex: _currentIndex,
-        onTabSelected: _onTabSelected,
-        onLogout: () {
-          _showLogoutDialog(context);
-        },
-      ),
+      bottomNavigationBar: _isSuperAdmin
+          ? HomeNavBar(
+              currentIndex: _currentIndex,
+              isSuperAdmin: _isSuperAdmin,
+              onTabSelected: _onTabSelected,
+              onToolboxSelected: () => _handleMenuSelection('Toolbox Meeting'),
+              onLogout: () {
+                _showLogoutDialog(context);
+              },
+            )
+          : null,
     );
   }
 }

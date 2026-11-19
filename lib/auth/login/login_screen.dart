@@ -145,6 +145,11 @@ class _LoginScreenState extends State<LoginScreen> {
           user['token'] = token.toString();
           ApiService.currentToken = token.toString();
         }
+        // Kept so worker screens can renew the short-lived access token.
+        final refreshToken = data['tokens']?['refreshToken'] ?? data['data']?['tokens']?['refreshToken'];
+        if (refreshToken != null) {
+          user['refreshToken'] = refreshToken.toString();
+        }
         final username = user['username'] ?? user['email'] ?? 'User';
         final role = user['roleName'] ?? 'Member';
 
@@ -180,7 +185,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (e) {
       if (!mounted) return;
       _showToast(
-        title: 'Unable to connect to server. Please try again.',
+        title: 'Cannot reach server ${ApiService.baseUrl}. Check the backend is running and the phone is on the same Wi-Fi.',
         message: '',
         isSuccess: false,
       );
