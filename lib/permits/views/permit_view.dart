@@ -9,6 +9,7 @@ import 'site_permits_view.dart';
 
 class PermitView extends StatefulWidget {
   final Map<String, dynamic>? user;
+  final String? initialProjectId;
   final VoidCallback? onBack;
   final VoidCallback? onMenuPressed;
   final ValueChanged<String>? onItemSelected;
@@ -16,6 +17,7 @@ class PermitView extends StatefulWidget {
   const PermitView({
     super.key,
     this.user,
+    this.initialProjectId,
     this.onBack,
     this.onMenuPressed,
     this.onItemSelected,
@@ -55,6 +57,9 @@ class _PermitViewState extends State<PermitView> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialProjectId != null && widget.initialProjectId!.isNotEmpty) {
+      _expandedProjectIds.add(widget.initialProjectId!);
+    }
     _requestGpsService();
     _loadData();
 
@@ -85,10 +90,16 @@ class _PermitViewState extends State<PermitView> {
     if (!mounted || _isFetchingData) return;
     _isFetchingData = true;
 
-    // Show cached projects instantly if available to prevent flicker
+    // Show cached projects with sites instantly if available to prevent flicker
     if (_projects.isEmpty && ApiService.hasCachedProjects) {
+      final cachedWithSites = ApiService.cachedProjects!.where((p) {
+        final sites = p.sites.isNotEmpty
+            ? p.sites
+            : (ApiService.getSitesForProject(p.id, p.name) ?? const <ProjectSiteItem>[]);
+        return sites.isNotEmpty;
+      }).toList();
       setState(() {
-        _projects = ApiService.cachedProjects!;
+        _projects = cachedWithSites;
         _isLoading = false;
       });
     } else if (_projects.isEmpty) {
@@ -108,6 +119,14 @@ class _PermitViewState extends State<PermitView> {
 
       final remoteProjects = results[0] as List<ProjectModel>;
       final remotePermits = results[1] as List<Map<String, dynamic>>;
+
+      // Only show projects that have sites assigned
+      final projectsWithSites = remoteProjects.where((p) {
+        final sites = p.sites.isNotEmpty
+            ? p.sites
+            : (ApiService.getSitesForProject(p.id, p.name) ?? const <ProjectSiteItem>[]);
+        return sites.isNotEmpty;
+      }).toList();
 
       // Calculate real permit counts by project strictly from API (with deduplication)
       final counts = <String, int>{};
@@ -134,7 +153,7 @@ class _PermitViewState extends State<PermitView> {
 
         final pId = (p['project_id'] ?? '').toString();
         final pName = (p['project_name'] ?? '').toString().toLowerCase().trim();
-        for (final proj in remoteProjects) {
+        for (final proj in projectsWithSites) {
           if ((pId.isNotEmpty && proj.id == pId) || (pName.isNotEmpty && proj.name.toLowerCase().trim() == pName)) {
             counts[proj.id] = (counts[proj.id] ?? 0) + 1;
             break;
@@ -143,7 +162,7 @@ class _PermitViewState extends State<PermitView> {
       }
 
       setState(() {
-        _projects = remoteProjects;
+        _projects = projectsWithSites;
         _permitCountsByProject = counts;
         _isLoading = false;
         _errorMessage = null;
@@ -466,7 +485,7 @@ class _PermitViewState extends State<PermitView> {
               ),
               const SizedBox(height: 12),
               Text(
-                'No projects found in database',
+                'No projects with sites found',
                 style: GoogleFonts.outfit(
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
@@ -475,7 +494,7 @@ class _PermitViewState extends State<PermitView> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Create a project in the Projects section first.',
+                'Add sites to a project in the Projects section to view and issue permits.',
                 style: GoogleFonts.outfit(
                   fontSize: 12.5,
                   color: const Color(0xFF64748B),

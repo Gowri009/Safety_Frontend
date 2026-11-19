@@ -66,9 +66,26 @@ class _AddSiteModalSheetState extends State<AddSiteModalSheet> {
 
     if (name.isEmpty) return;
 
+    // 1. Strict duplicate name check across all projects & master sites
+    final bool duplicateInMaster = ApiService.cachedSites?.any(
+          (s) => s.name.trim().toLowerCase() == name.toLowerCase(),
+        ) ?? false;
+
+    final bool duplicateInProjects = ApiService.cachedProjects?.any(
+          (p) => p.sites.any((s) => s.name.trim().toLowerCase() == name.toLowerCase()),
+        ) ?? false;
+
+    if (duplicateInMaster || duplicateInProjects) {
+      AppToast.error(
+        context,
+        'Site "$name" already exists. Sites cannot share the same name across projects.',
+      );
+      return;
+    }
+
     setState(() => _isSubmitting = true);
 
-    // Call createSite API
+    // 2. Call createSite API
     final res = await ApiService.createSite(
       name: name,
       description: desc,
@@ -76,27 +93,40 @@ class _AddSiteModalSheetState extends State<AddSiteModalSheet> {
     );
 
     if (!mounted) return;
-    setState(() => _isSubmitting = false);
-
-    String siteId = 'site_${DateTime.now().millisecondsSinceEpoch}';
-    if (res['success'] == true && res['data'] != null) {
-      siteId = (res['data'] is SiteModel)
-          ? (res['data'] as SiteModel).siteId
-          : (res['data']['site_id'] ?? siteId);
-      AppToast.success(context, 'Site added to project');
-    } else {
-      AppToast.error(context, 'Unable to create site. Please try again.');
+    if (res['success'] != true || res['data'] == null) {
+      setState(() => _isSubmitting = false);
+      final errorMsg = res['error']?.toString() ?? 'Failed to create site with name "$name".';
+      AppToast.error(context, errorMsg);
       return;
     }
 
-    final newSiteItem = ProjectSiteItem(
+    final String siteId = (res['data'] is SiteModel)
+        ? (res['data'] as SiteModel).siteId
+        : (res['data']['site_id'] ?? 'site_${DateTime.now().millisecondsSinceEpoch}');
+
+    final siteItem = ProjectSiteItem(
       siteId: siteId,
       name: name,
       description: desc,
       usersCount: 0,
     );
 
-    widget.onSiteAdded(newSiteItem);
+    final addRes = await ApiService.addSiteToProjectApi(
+      projectId: widget.project.id,
+      site: siteItem,
+      token: widget.token,
+      projectName: widget.project.name,
+    );
+
+    if (!mounted) return;
+    setState(() => _isSubmitting = false);
+
+    final finalSite = (addRes['data'] is ProjectSiteItem)
+        ? (addRes['data'] as ProjectSiteItem)
+        : siteItem;
+
+    widget.onSiteAdded(finalSite);
+    AppToast.success(context, 'Site "$name" added to project');
     Navigator.of(context).pop();
   }
 
@@ -184,9 +214,9 @@ class _AddSiteModalSheetState extends State<AddSiteModalSheet> {
 
           const SizedBox(height: 14),
 
-          // ZONE / DESCRIPTION label
+          // ZONE label
           Text(
-            'ZONE / DESCRIPTION',
+            'ZONE',
             style: GoogleFonts.outfit(
               color: const Color(0xFF475569),
               fontSize: 11,
@@ -208,7 +238,7 @@ class _AddSiteModalSheetState extends State<AddSiteModalSheet> {
               decoration: InputDecoration(
                 isDense: true,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                hintText: 'e.g. Piling works',
+                hintText: 'e.g. Zone A, Level 2',
                 hintStyle: GoogleFonts.outfit(fontSize: 13.5, color: const Color(0xFF94A3B8)),
                 border: InputBorder.none,
               ),

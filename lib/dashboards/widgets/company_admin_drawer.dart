@@ -161,7 +161,24 @@ class CompanyAdminDrawer extends StatelessWidget {
               children: [
                 _buildSectionHeader(context, 'MAIN MENU'),
                 const SizedBox(height: 6),
+<<<<<<< HEAD
                 ..._menuItems.map((item) => _buildMenuItem(context, item)),
+=======
+                _buildMenuItem(context, 'Dashboard'),
+                _buildMenuItem(context, 'Project'),
+                _buildMenuItem(context, 'Site / Location'),
+                _buildMenuItem(context, 'Sub Contractor'),
+                _buildMenuItem(context, 'Users (Own Company & Sub Contractor)'),
+                _buildMenuItem(context, 'Roles & Permissions'),
+                _buildMenuItem(context, 'User Certificates'),
+                _buildMenuItem(context, 'Letter of Appointment (LOA)'),
+                _buildMenuItem(context, 'Document Types'),
+                _buildMenuItem(context, 'Work Shift'),
+                _buildMenuItem(context, 'Permits'),
+                _buildMenuItem(context, 'Permit Types'),
+                _buildMenuItem(context, 'Report Near Miss'),
+                _buildMenuItem(context, 'My Profile'),
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
                 _buildSignOutItem(context),
 
                 const SizedBox(height: 24),

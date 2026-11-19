@@ -173,26 +173,60 @@ class _AddSubconUserBottomSheetState extends State<AddSubconUserBottomSheet> {
 
       if (!mounted) return;
 
-      if (res['success'] == true && res['data'] is UserModel) {
-        UserModel user = res['data'] as UserModel;
+      if (res['success'] == true) {
+        UserModel user = res['data'] is UserModel
+            ? res['data'] as UserModel
+            : UserModel(
+                id: (res['data'] is Map ? res['data']['user_id'] : '')?.toString() ?? '',
+                name: name,
+                email: email,
+                role: _selectedRole,
+                company: widget.companyName,
+              );
 
         // Assign to selected projects if any
         if (_selectedProjectIds.isNotEmpty) {
-          ApiService.assignUserToProjects(
-            userId: user.id,
-            projectIds: _selectedProjectIds,
-          );
+          try {
+            ApiService.assignUserToProjects(
+              userId: user.id,
+              projectIds: _selectedProjectIds,
+            );
+          } catch (_) {}
           user = user.copyWith(
             projectsCount: _selectedProjectIds.length,
           );
         }
 
-        widget.onUserCreated(user);
-        Navigator.of(context).pop();
-        AppToast.success(
-          context,
-          'User "$name" assigned to ${widget.companyName} successfully!',
-        );
+        try {
+          widget.onUserCreated(user);
+        } catch (_) {}
+
+        if (mounted) {
+          Navigator.of(context).pop();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Row(
+                children: [
+                  const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'User "$name" assigned to ${widget.companyName} successfully!',
+                      style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+              backgroundColor: const Color(0xFF10B981),
+              duration: const Duration(seconds: 3),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          AppToast.success(
+            context,
+            'User "$name" assigned to ${widget.companyName} successfully!',
+          );
+        }
       } else {
         setState(() {
           _isSubmitting = false;

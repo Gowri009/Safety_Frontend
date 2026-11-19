@@ -9,6 +9,27 @@ import '../../services/realtime_location_service.dart';
 import '../models/permit_type_model.dart';
 import 'permit_types_view.dart';
 import 'permit_types_master_view.dart';
+import '../../services/app_toast.dart';
+
+class AiInferenceResult {
+  final String workType;
+  final int confidenceScore;
+  final int riskScore;
+  final String riskLevel;
+  final List<String> matchedKeywords;
+  final String rationale;
+  final bool isValid;
+
+  const AiInferenceResult({
+    required this.workType,
+    required this.confidenceScore,
+    required this.riskScore,
+    required this.riskLevel,
+    required this.matchedKeywords,
+    required this.rationale,
+    this.isValid = true,
+  });
+}
 
 class AiInferenceResult {
   final String workType;
@@ -358,6 +379,10 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
           final matchedKeywords = (geminiData['matched_keywords'] is List)
               ? (geminiData['matched_keywords'] as List).map((e) => e.toString()).toList()
               : <String>[];
+<<<<<<< HEAD
+
+=======
+>>>>>>> 6751974d30348e226f4a46ef5959a0d83e27ce48
           setState(() {
             _liveAiResult = AiInferenceResult(
               workType: geminiData['work_type'].toString(),
@@ -764,7 +789,9 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          height: 68,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: BoxDecoration(
             color: isSelected
                 ? const Color(0xFFFEF3C7).withValues(alpha: 0.5)
@@ -786,21 +813,29 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Text(
                 title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
                 style: GoogleFonts.outfit(
                   color: isSelected ? const Color(0xFF92400E) : const Color(0xFF0F172A),
-                  fontSize: 13.5,
+                  fontSize: 13,
                   fontWeight: FontWeight.w800,
                 ),
               ),
               const SizedBox(height: 3),
               Text(
                 time,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
                 style: GoogleFonts.outfit(
                   color: isSelected ? const Color(0xFFD97706) : const Color(0xFF94A3B8),
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -1359,7 +1394,139 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
           ),
         ),
 
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
+
+        // Live AI Assessment Badge below Description Box
+        if (hasText) ...[
+          if (_isAiClassifying) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFF1E293B)),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Color(0xFF38BDF8),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Analyzing work with Gemini AI...',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF94A3B8),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (_liveAiResult != null) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0B132B),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: const Color(0xFF38BDF8).withValues(alpha: 0.4),
+                  width: 1.2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF0284C7).withValues(alpha: 0.15),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.auto_awesome_rounded, color: Color(0xFF38BDF8), size: 15),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'AI DETECTED PERMIT',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF38BDF8),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                        decoration: BoxDecoration(
+                          color: (_liveAiResult!.riskLevel == 'HIGH' || _liveAiResult!.riskLevel == 'VERY_HIGH')
+                              ? const Color(0xFFEF4444).withValues(alpha: 0.2)
+                              : const Color(0xFF10B981).withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: (_liveAiResult!.riskLevel == 'HIGH' || _liveAiResult!.riskLevel == 'VERY_HIGH')
+                                ? const Color(0xFFEF4444)
+                                : const Color(0xFF10B981),
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Text(
+                          '${_liveAiResult!.riskLevel.replaceAll('_', ' ')} (${_liveAiResult!.riskScore}%)',
+                          style: GoogleFonts.outfit(
+                            color: (_liveAiResult!.riskLevel == 'HIGH' || _liveAiResult!.riskLevel == 'VERY_HIGH')
+                                ? const Color(0xFFF87171)
+                                : const Color(0xFF34D399),
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _liveAiResult!.workType,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.outfit(
+                      color: Colors.white,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  if (_liveAiResult!.rationale.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      _liveAiResult!.rationale,
+                      style: GoogleFonts.outfit(
+                        color: const Color(0xFF94A3B8),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+        ],
+
+        const SizedBox(height: 6),
 
         // Try an example Section
         Text(
@@ -1468,6 +1635,15 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
               isEnabled: hasText,
               onTap: () {
                 final desc = _describeController.text.trim();
+                if (_isGibberish(desc) || !inferred.isValid || inferred.workType.toLowerCase().contains('unrecognized') || inferred.workType.toLowerCase().contains('invalid')) {
+                  AppToast.show(
+                    context,
+                    title: 'Invalid Work Description',
+                    message: 'Please enter a meaningful work task before generating a permit.',
+                    type: ToastType.error,
+                  );
+                  return;
+                }
                 _handleGeneratePermit(
                   workType: inferred.workType,
                   location: _getDefaultLocation(inferred.workType),
@@ -1485,6 +1661,28 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
   // ----------------------------------------------------
   // INTELLIGENT MULTI-LINGUAL WORK TYPE CLASSIFIER
   // ----------------------------------------------------
+  bool _isGibberish(String text) {
+    final clean = text.trim();
+    if (clean.length < 3) return true;
+    if (RegExp(r'^(.)\1+$').hasMatch(clean)) return true;
+    if (RegExp(r'^[0-9\W_]+$').hasMatch(clean)) return true;
+
+    final words = clean.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (words.length == 1 && words[0].length >= 4) {
+      final word = words[0].toLowerCase();
+      final vowels = RegExp(r'[aeiou]').allMatches(word).length;
+      final ratio = vowels / word.length;
+      if (vowels == 0 || (word.length >= 6 && ratio < 0.15)) return true;
+      if (RegExp(r'[bcdfghjklmnpqrstvwxyz]{5,}').hasMatch(word)) return true;
+    }
+    const mash = ['asdf', 'sdfg', 'dfgh', 'fghj', 'ghjk', 'hjkl', 'qwer', 'wert', 'erty', 'rtyu', 'zxcv', 'xcvb'];
+    if (words.length <= 2 && mash.any((m) => clean.toLowerCase().contains(m))) {
+      final isWork = RegExp(r'weld|scaffold|electr|roof|pipe|crane|paint|trench|excav|clean|demolit|pump|cable', caseSensitive: false).hasMatch(clean);
+      if (!isWork) return true;
+    }
+    return false;
+  }
+
   AiInferenceResult _inferWorkType(String desc) {
     if (desc.trim().isEmpty) {
       final defaultType = _permitTypes.isNotEmpty ? _permitTypes.first.title : 'General Work';
@@ -1689,6 +1887,17 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
             ? _describeController.text.trim()
             : (savedSubtitle.isNotEmpty ? savedSubtitle : _getDefaultDescription(workType)));
 
+    // 0. Strict gibberish & nonsensical text prevention
+    if (_isGibberish(effectiveDesc)) {
+      AppToast.show(
+        context,
+        title: 'Unrecognized Work Description',
+        message: 'Please describe a clear, meaningful job activity (e.g. "Welding pipes at height", "Excavation").',
+        type: ToastType.error,
+      );
+      return;
+    }
+
     RealtimeLocationData? loc = RealtimeLocationService.instance.currentLocation;
     String effectiveLocation = (widget.preselectedSite != null &&
             widget.preselectedSite!.trim().isNotEmpty)
@@ -1702,7 +1911,7 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
                 ? loc.address
                 : _getDefaultLocation(workType)));
 
-    // 1. Show Ultra-Snappy AI Generation Dialog (Exactly 3-second rich animation)
+    // 1. Show Ultra-Snappy AI Generation Dialog (~850ms smooth animation)
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -1710,24 +1919,24 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
       builder: (_) => const _AiGeneratingDialog(),
     );
 
-    // 2. Parallel Processing: Exactly 3000ms smooth visual sweep + backend AI checklist
+    // 2. Parallel Processing: Smooth visual sweep + live backend Gemini AI checklist
     Map<String, dynamic>? aiData;
     final token = widget.user?['token']?.toString();
 
     try {
-      final timerFuture = Future.delayed(const Duration(milliseconds: 3000));
+      final timerFuture = Future.delayed(const Duration(milliseconds: 800));
       final aiFuture = ApiService.generatePermitChecklist(
         workType: workType,
         location: effectiveLocation,
         shift: _selectedShift,
         description: effectiveDesc,
         token: token,
-      ).timeout(const Duration(milliseconds: 2950), onTimeout: () => null);
+      ).timeout(const Duration(seconds: 35), onTimeout: () => null);
 
       final results = await Future.wait([timerFuture, aiFuture]);
       aiData = results[1] as Map<String, dynamic>?;
     } catch (e) {
-      debugPrint('AI Permit fast checklist check: $e');
+      debugPrint('AI Permit checklist check: $e');
     }
 
     // 3. Fallback Synthesizer: If backend was slow or offline, synthesize complete 100% data
@@ -1742,10 +1951,67 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
 
     if (!mounted) return;
 
-    // 4. Dismiss the 3-second AI animation dialog
+    // 3. Dismiss the AI animation dialog
     Navigator.of(context, rootNavigator: true).pop();
 
-    // 5. Open PermitTypesView with the 100% complete AI data
+    // 4. Check for invalid or rejected work description from AI
+    if (aiData != null && aiData['is_valid'] == false) {
+      final msg = aiData['error_message']?.toString() ??
+          'Invalid or unclear work description. Please provide a clear work activity.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  msg,
+                  style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: const Color(0xFFDC2626),
+          duration: const Duration(seconds: 4),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+      return;
+    }
+
+    // 5. If AI data failed to arrive
+    if (aiData == null || (aiData['ppe'] as List?)?.isEmpty == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.wifi_off_rounded, color: Colors.white, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Could not reach Gemini AI safety service. Please verify network and retry.',
+                  style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: const Color(0xFFEF4444),
+          duration: const Duration(seconds: 4),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+      return;
+    }
+
+    // 6. Determine exact dynamic AI-classified Permit Type
+    final determinedWorkType = (aiData['work_type'] != null && aiData['work_type'].toString().trim().isNotEmpty)
+        ? aiData['work_type'].toString().trim()
+        : workType;
+
+    // 7. Open PermitTypesView with the 100% dynamic AI data
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => PermitTypesView(
@@ -1757,7 +2023,7 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
           shift: _selectedShift,
           workLocation: effectiveLocation,
           workDescription: effectiveDesc,
-          workType: workType,
+          workType: determinedWorkType,
           initialAiData: aiData,
           onBack: () => Navigator.of(context).pop(),
           onItemSelected: widget.onItemSelected,
@@ -1766,6 +2032,7 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
     );
   }
 
+  // ignore: unused_element
   Map<String, dynamic> _synthesizeCompleteAiData({
     required String workType,
     required String location,

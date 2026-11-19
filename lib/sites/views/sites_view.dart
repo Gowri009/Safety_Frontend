@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/site_model.dart';
+import '../../projects/models/project_model.dart';
 import '../../services/api_service.dart';
 import '../../services/app_toast.dart';
 import 'widgets/site_form_dialog.dart';
@@ -99,6 +100,20 @@ class _SitesViewState extends State<SitesView> {
           _sites.removeWhere((s) => s.siteId == newSite.siteId);
           _sites.insert(0, newSite);
         });
+        // Auto-link to matching projects if any
+        final cachedProjects = ApiService.cachedProjects;
+        if (cachedProjects != null) {
+          for (final p in cachedProjects) {
+            if (ApiService.isSiteMatchingProject(newSite.name, p.name, siteDesc: newSite.description, projectCode: p.code)) {
+              ApiService.addSiteToProject(p.id, ProjectSiteItem(
+                siteId: newSite.siteId,
+                name: newSite.name,
+                description: newSite.description,
+                usersCount: 0,
+              ), projectName: p.name);
+            }
+          }
+        }
         _showToast('Site "${newSite.name}" created successfully');
       },
     );
@@ -153,18 +168,28 @@ class _SitesViewState extends State<SitesView> {
               elevation: 0,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
-            onPressed: () async {
+            onPressed: () {
               Navigator.of(ctx).pop();
-              final res = await ApiService.deleteSite(
-                id: site.siteId,
+              final siteId = site.siteId;
+              final siteName = site.name;
+
+              // 1. Instant optimistic UI removal
+              setState(() {
+                _sites.removeWhere((s) => s.siteId == siteId);
+              });
+
+              // 2. Instant user feedback
+              _showToast('Site "$siteName" deleted successfully');
+
+              // 3. Background delete
+              ApiService.deleteSite(
+                id: siteId,
                 token: _token,
-              );
-              if (mounted) {
-                setState(() {
-                  _sites.removeWhere((s) => s.siteId == site.siteId);
-                });
-                _showToast(res['success'] == true ? 'Site deleted successfully' : 'Unable to delete site. Please try again.');
-              }
+              ).then((res) {
+                if (res['success'] != true && mounted) {
+                  _loadSites(true);
+                }
+              }).catchError((_) {});
             },
             child: Text(
               'Delete',
@@ -177,7 +202,28 @@ class _SitesViewState extends State<SitesView> {
   }
 
   void _showToast(String message) {
-    AppToast.info(context, message);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: const Color(0xFF10B981),
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      AppToast.success(context, message);
+    }
   }
 
   @override

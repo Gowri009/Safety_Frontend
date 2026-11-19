@@ -41,7 +41,7 @@ class _SubcontractorsViewState extends State<SubcontractorsView> {
   void _onDataUpdated() {
     if (mounted) {
       setState(() {
-        _users = ApiService.cachedUsersList;
+        _users = List<UserModel>.from(ApiService.cachedUsersList);
       });
       _loadFromApi(true);
     }
@@ -124,12 +124,13 @@ class _SubcontractorsViewState extends State<SubcontractorsView> {
       token: token,
       onUserCreated: (newUser) {
         setState(() {
-          _users.add(newUser);
+          _users = List<UserModel>.from(_users)..add(newUser);
+          final sIdx = _subcontractors.indexWhere((s) => s.id == subcon.id);
+          if (sIdx != -1) {
+            final count = _getUsersForSubcon(_subcontractors[sIdx]).length;
+            _subcontractors[sIdx] = _subcontractors[sIdx].copyWith(usersCount: count);
+          }
         });
-        AppToast.success(
-          context,
-          'User "${newUser.name}" added to ${subcon.companyName}',
-        );
         onDone?.call();
       },
     );
@@ -217,28 +218,53 @@ class _SubcontractorsViewState extends State<SubcontractorsView> {
             ),
           ),
           ElevatedButton(
-            onPressed: () async {
+            onPressed: () {
               Navigator.pop(dialogCtx);
-              final token = widget.user?['token']?.toString();
-              await ApiService.deleteUser(
-                id: user.id,
-                token: token,
-              );
-              // Update local state immediately
+              final userName = user.name;
+              final userId = user.id;
+
+              // 1. Optimistic instant removal from UI
               setState(() {
-                _users.removeWhere((u) => u.id == user.id);
+                _users.removeWhere((u) => u.id == userId);
                 final sIdx = _subcontractors.indexWhere((s) => s.id == subcon.id);
                 if (sIdx != -1) {
                   final remaining = _getUsersForSubcon(_subcontractors[sIdx]).length;
                   _subcontractors[sIdx] = _subcontractors[sIdx].copyWith(usersCount: remaining);
                 }
               });
-              // Ensure all project/site/user/role listeners get updated
-              ApiService.onUserDeleted(user.id);
-              if (mounted) {
-                AppToast.success(context, 'Deleted ${user.name} successfully');
-              }
+
+              // 2. Trigger onRemoved callback immediately for smooth UI refresh
               onRemoved();
+
+              // 3. Show instant confirmation toast & snackbar
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Row(
+                      children: [
+                        const Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Deleted $userName successfully',
+                            style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                    backgroundColor: const Color(0xFF10B981),
+                    duration: const Duration(seconds: 3),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+                AppToast.success(context, 'Deleted $userName successfully');
+              }
+
+              // 4. Background network delete
+              final token = widget.user?['token']?.toString();
+              ApiService.deleteUser(id: userId, token: token).then((_) {
+                ApiService.onUserDeleted(userId);
+              }).catchError((_) {});
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFEF4444),
