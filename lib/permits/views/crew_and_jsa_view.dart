@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../services/api_service.dart';
 import '../../users/models/user_model.dart';
+import '../../users/views/widgets/user_certificates_bottom_sheet.dart';
 import 'permit_summary_view.dart';
 
 class EquipmentItemModel {
@@ -100,6 +101,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
   bool _isLoadingUsers = true;
   List<UserModel> _realUsers = [];
   final Set<String> _assignedUserIds = {};
+  final Map<String, Map<String, dynamic>> _userCertDataMap = {};
 
   List<EquipmentItemModel> _equipmentList = [];
   List<JsaItemModel> _jsaList = [];
@@ -285,9 +287,26 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
   Future<void> _fetchRealUsers() async {
     try {
       final token = widget.user?['token']?.toString();
-      final users = await ApiService.fetchUsers(token: token, limit: 50);
+      final usersFuture = ApiService.fetchUsers(token: token, limit: 50, forceRefresh: true);
+      final certUsersFuture = ApiService.fetchUsersWithCertificates(
+        workType: widget.workType,
+        token: token,
+      );
+
+      final results = await Future.wait([usersFuture, certUsersFuture]);
+      final users = results[0] as List<UserModel>;
+      final certUsers = results[1] as List<Map<String, dynamic>>;
+
       if (mounted) {
         setState(() {
+          _userCertDataMap.clear();
+          for (final cu in certUsers) {
+            final uid = cu['id']?.toString() ?? '';
+            if (uid.isNotEmpty) {
+              _userCertDataMap[uid] = cu;
+            }
+          }
+
           // Exclude Super Admin completely from crew selection
           _realUsers = users
               .where((u) =>
@@ -298,7 +317,19 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
               .toList();
 
           // Sort real users by highest AI match score for the selected work type
-          _realUsers.sort((a, b) => _getAiMatchScore(b).compareTo(_getAiMatchScore(a)));
+          _realUsers.sort((a, b) {
+            final scoreA = _getAiMatchScore(a);
+            final scoreB = _getAiMatchScore(b);
+            if (scoreB != scoreA) {
+              return scoreB.compareTo(scoreA);
+            }
+            final certsA = (_userCertDataMap[a.id]?['certificates'] as List?)?.length ?? 0;
+            final certsB = (_userCertDataMap[b.id]?['certificates'] as List?)?.length ?? 0;
+            if (certsB != certsA) {
+              return certsB.compareTo(certsA);
+            }
+            return a.name.compareTo(b.name);
+          });
 
           // Pre-assign top 2 recommended workers (matches Image 2: "2 assigned")
           _assignedUserIds.clear();
@@ -320,60 +351,66 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
   }
 
   int _getAiMatchScore(UserModel user) {
-    final role = '${user.role} ${user.signinRoleName ?? ''} ${user.company}'.toLowerCase();
-    final wt = (widget.workType ?? 'Hot Work').toLowerCase();
-
-    if (wt.contains('hot') || wt.contains('weld') || wt.contains('grind')) {
-      if (role.contains('weld') || role.contains('fabricat')) return 98;
-      if (role.contains('safety') || role.contains('coordinator') || role.contains('officer')) return 95;
-      if (role.contains('rigger') || role.contains('worker') || role.contains('fitter')) return 72;
-      if (role.contains('elect') || role.contains('wireman')) return 41;
-      if (role.contains('trainee') || role.contains('intern')) return 60;
-    } else if (wt.contains('height') || wt.contains('scaffold') || wt.contains('roof')) {
-      if (role.contains('scaffold') || role.contains('rigger')) return 98;
-      if (role.contains('safety') || role.contains('coordinator')) return 95;
-      if (role.contains('fitter') || role.contains('technician')) return 75;
-      if (role.contains('elect')) return 48;
-    } else if (wt.contains('confined') || wt.contains('tank')) {
-      if (role.contains('confined') || role.contains('standby')) return 98;
-      if (role.contains('safety') || role.contains('coordinator')) return 96;
-      if (role.contains('weld') || role.contains('rigger')) return 78;
-      if (role.contains('helper') || role.contains('cleaner')) return 45;
-    } else if (wt.contains('elect') || wt.contains('loto')) {
-      if (role.contains('elect') || role.contains('switchgear')) return 98;
-      if (role.contains('safety') || role.contains('engineer')) return 95;
-      if (role.contains('tech') || role.contains('fitter')) return 72;
-      if (role.contains('mason') || role.contains('painter')) return 38;
-    } else if (wt.contains('lift') || wt.contains('crane') || wt.contains('rigg')) {
-      if (role.contains('crane') || role.contains('rigger') || role.contains('signalman')) return 98;
-      if (role.contains('lifting supervisor') || role.contains('safety')) return 96;
-      if (role.contains('tech') || role.contains('fitter')) return 76;
-      if (role.contains('helper')) return 42;
-    } else if (wt.contains('excavat') || wt.contains('trench')) {
-      if (role.contains('excavator') || role.contains('operator') || role.contains('ground')) return 98;
-      if (role.contains('surveyor') || role.contains('safety')) return 95;
-      if (role.contains('pipe') || role.contains('drainage')) return 78;
-      if (role.contains('cleaner')) return 40;
-    } else if (wt.contains('demolit')) {
-      if (role.contains('demolition') || role.contains('breaker') || role.contains('operator')) return 98;
-      if (role.contains('structural') || role.contains('safety')) return 95;
-      if (role.contains('worker') || role.contains('labour')) return 72;
-    } else if (wt.contains('chem') || wt.contains('hazmat')) {
-      if (role.contains('chemical') || role.contains('hazmat') || role.contains('chemist')) return 98;
-      if (role.contains('hygiene') || role.contains('safety')) return 95;
-      if (role.contains('handler') || role.contains('operator')) return 74;
-    } else if (wt.contains('drain') || wt.contains('sew') || wt.contains('culvert')) {
-      if (role.contains('field') || role.contains('drainage') || role.contains('pipe') || role.contains('operator')) return 96;
-      if (role.contains('safety') || role.contains('officer') || role.contains('coordinator')) return 94;
-      if (role.contains('technician') || role.contains('fitter')) return 78;
-      if (role.contains('cleaner') || role.contains('helper')) return 70;
+    // 1. Check real database certificate match first (Evaluated by backend with 99% for certified workers)
+    final certData = _userCertDataMap[user.id];
+    if (certData != null && certData['ai_match_score'] != null) {
+      return (certData['ai_match_score'] as num).toInt();
     }
 
-    if (role.contains('supervisor') || role.contains('engineer')) return 94;
-    if (role.contains('safety') || role.contains('officer')) return 92;
-    if (role.contains('lead') || role.contains('specialist')) return 88;
-    if (role.contains('tech') || role.contains('mechanic')) return 76;
-    return 65;
+    // 2. Client-side evaluation fallback if offline
+    final wt = (widget.workType ?? 'Hot Work').toLowerCase();
+    final certsList = (certData?['certificates'] as List?) ?? [];
+
+    if (certsList.isNotEmpty) {
+      bool domainMatched = false;
+      for (final c in certsList) {
+        final cMap = c is Map<String, dynamic> ? c : <String, dynamic>{};
+        final cName = (cMap['name'] ?? cMap['certificate_name'] ?? '').toString().toLowerCase();
+        final cCat = (cMap['category'] ?? '').toString().toLowerCase();
+
+        if (wt.contains('height') || wt.contains('scaffold') || wt.contains('roof')) {
+          if (cName.contains('height') || cName.contains('scaffold') || cName.contains('wah') || cName.contains('fall')) {
+            domainMatched = true;
+            break;
+          }
+        } else if (wt.contains('hot') || wt.contains('weld') || wt.contains('grind')) {
+          if (cName.contains('hot') || cName.contains('weld') || cName.contains('cutting') || cName.contains('flame')) {
+            domainMatched = true;
+            break;
+          }
+        } else if (wt.contains('confined') || wt.contains('tank')) {
+          if (cName.contains('confined') || cName.contains('gas') || cName.contains('tester') || cName.contains('space')) {
+            domainMatched = true;
+            break;
+          }
+        } else if (wt.contains('elect') || wt.contains('loto')) {
+          if (cName.contains('elect') || cName.contains('voltage') || cName.contains('switchboard') || cName.contains('lew')) {
+            domainMatched = true;
+            break;
+          }
+        } else if (wt.contains('lift') || wt.contains('crane') || wt.contains('rigg')) {
+          if (cName.contains('lift') || cName.contains('crane') || cName.contains('rigger') || cName.contains('signalman')) {
+            domainMatched = true;
+            break;
+          }
+        }
+
+        if (cName.contains(wt) || wt.contains(cName) || cCat.contains(wt) || wt.contains(cCat)) {
+          domainMatched = true;
+          break;
+        }
+      }
+
+      if (domainMatched) return 99;
+      return 75; // Certified worker in another domain
+    }
+
+    // 3. User has NO certificates: cap strictly below certified workers
+    final role = '${user.role} ${user.signinRoleName ?? ''} ${user.company}'.toLowerCase();
+    if (role.contains('supervisor') || role.contains('engineer') || role.contains('safety') || role.contains('officer')) {
+      return 60;
+    }
+    return 45;
   }
 
   Future<void> _handleSubmitPermit() async {
@@ -869,15 +906,57 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                         overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        user.role == 'User' ? (user.company.isNotEmpty ? user.company : 'Specialist Worker') : user.role,
-                        style: GoogleFonts.outfit(
-                          color: const Color(0xFF64748B),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              user.role == 'User' ? (user.company.isNotEmpty ? user.company : 'Specialist Worker') : user.role,
+                              style: GoogleFonts.outfit(
+                                color: const Color(0xFF64748B),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              UserCertificatesBottomSheet.show(
+                                context,
+                                userId: user.id,
+                                userName: user.name,
+                                userRole: user.role,
+                                token: widget.user?['token']?.toString(),
+                                onCertificatesUpdated: () => _fetchRealUsers(),
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: const Color(0xFFBFDBFE)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.workspace_premium_outlined, size: 11, color: Color(0xFF2563EB)),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    '${((_userCertDataMap[user.id]?['certificates'] as List?)?.length ?? 0)} Certs',
+                                    style: GoogleFonts.outfit(
+                                      color: const Color(0xFF1D4ED8),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 5),
 
@@ -918,6 +997,29 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                               ),
                             ],
                           ),
+                          if (_userCertDataMap[user.id]?['ai_reasons'] is List &&
+                              (_userCertDataMap[user.id]!['ai_reasons'] as List).isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.auto_awesome, size: 10, color: Color(0xFF8B5CF6)),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    (_userCertDataMap[user.id]!['ai_reasons'] as List).first.toString(),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.outfit(
+                                      color: const Color(0xFF64748B),
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ],

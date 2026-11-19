@@ -67,6 +67,8 @@ class _ProjectsViewState extends State<ProjectsView> {
 
     ApiService.projectsNotifier.addListener(_onProjectsChanged);
 
+    ApiService.sitesNotifier.addListener(_onProjectsChanged);
+
     ApiService.usersNotifier.addListener(_onProjectsChanged);
 
   }
@@ -97,6 +99,8 @@ class _ProjectsViewState extends State<ProjectsView> {
 
     ApiService.projectsNotifier.removeListener(_onProjectsChanged);
 
+    ApiService.sitesNotifier.removeListener(_onProjectsChanged);
+
     ApiService.usersNotifier.removeListener(_onProjectsChanged);
 
     _searchController.dispose();
@@ -107,7 +111,7 @@ class _ProjectsViewState extends State<ProjectsView> {
 
   /// Fetch from API (/api/v1/projects/list) and combine with /api/v1/sites/list
 
-  Future<void> _loadFromApi([bool forceRefresh = false]) async {
+  Future<void> _loadFromApi([bool forceRefresh = true]) async {
 
     if (!mounted) return;
 
@@ -131,7 +135,7 @@ class _ProjectsViewState extends State<ProjectsView> {
 
     try {
 
-      // 2. Fetch projects and sites concurrently from API
+      // 2. Fetch fresh projects from API (single source of truth)
 
       final searchVal = _searchController.text.trim();
 
@@ -147,47 +151,39 @@ class _ProjectsViewState extends State<ProjectsView> {
 
       if (!mounted) return;
 
-      if (remoteProjects.isNotEmpty) {
+      final updatedList = remoteProjects.map((p) {
 
-        final updatedList = remoteProjects.map((p) {
+        final trackedSites = ApiService.getSitesForProject(p.id, p.name);
 
-          final trackedSites = ApiService.getSitesForProject(p.id);
+        final assignedUserIds = ApiService.getAssignedUserIdsForProject(p.id);
 
-          final assignedUserIds = ApiService.getAssignedUserIdsForProject(p.id);
+        final uCount = assignedUserIds.length;
 
-          final uCount = assignedUserIds.length;
+        final sitesToUse = (trackedSites != null && trackedSites.isNotEmpty)
 
-          final sitesToUse = (trackedSites != null)
+            ? trackedSites
 
-              ? trackedSites
+            : (p.sites.isNotEmpty ? p.sites : <ProjectSiteItem>[]);
 
-              : (p.sites.isNotEmpty ? p.sites : <ProjectSiteItem>[]);
+        return p.copyWith(
 
-          return p.copyWith(
+          sites: sitesToUse,
 
-            sites: sitesToUse,
+          sitesCount: sitesToUse.length,
 
-            sitesCount: sitesToUse.length,
+          usersCount: uCount,
 
-            usersCount: uCount,
+        );
 
-          );
+      }).toList();
 
-        }).toList();
+      setState(() {
 
-        setState(() {
+        _projects = updatedList;
 
-          _projects = updatedList;
+        _isLoading = false;
 
-          _isLoading = false;
-
-        });
-
-      } else {
-
-        setState(() => _isLoading = false);
-
-      }
+      });
 
     } catch (_) {
 
@@ -255,7 +251,7 @@ class _ProjectsViewState extends State<ProjectsView> {
 
       onSiteAdded: (newSite) {
 
-        ApiService.addSiteToProject(project.id, newSite);
+        ApiService.addSiteToProject(project.id, newSite, projectName: project.name);
 
         setState(() {
 
@@ -265,7 +261,7 @@ class _ProjectsViewState extends State<ProjectsView> {
 
             final existingSites = List<ProjectSiteItem>.from(_projects[idx].sites);
 
-            if (!existingSites.any((s) => s.siteId == newSite.siteId)) {
+            if (!existingSites.any((s) => s.siteId == newSite.siteId || s.name.trim().toLowerCase() == newSite.name.trim().toLowerCase())) {
 
               existingSites.add(newSite);
 
@@ -770,7 +766,7 @@ class _ProjectsViewState extends State<ProjectsView> {
 
       if (idx != -1) {
         final existingSites = List<ProjectSiteItem>.from(_projects[idx].sites)
-          ..removeWhere((s) => s.siteId == site.siteId);
+          ..removeWhere((s) => s.siteId == site.siteId || s.name.trim().toLowerCase() == site.name.trim().toLowerCase());
         final remainingUserIds = ApiService.getAssignedUserIdsForProject(project.id);
         _projects[idx] = _projects[idx].copyWith(
           sites: existingSites,
@@ -781,20 +777,24 @@ class _ProjectsViewState extends State<ProjectsView> {
 
     });
 
-    // 2. Call backend DELETE API (/api/v1/sites/:id)
-
-    final res = await ApiService.deleteSite(id: site.siteId, token: _token);
+    // 2. Call backend project site removal & delete API
+    final res = await ApiService.removeSiteFromProjectApi(
+      projectId: project.id,
+      siteId: site.siteId,
+      siteName: site.name,
+      projectName: project.name,
+      token: _token,
+    );
+    try {
+      await ApiService.deleteSite(id: site.siteId, token: _token);
+    } catch (_) {}
 
     if (!mounted) return;
 
     if (res['success'] == true) {
-
       AppToast.success(context, 'Site removed successfully');
-
     } else {
-
       AppToast.error(context, 'Unable to remove site. Please try again.');
-
     }
 
   }
@@ -1503,9 +1503,9 @@ class _ProjectsViewState extends State<ProjectsView> {
 
     final displayUserCount = assignedUserIds.length;
 
-        final effectiveSites = project.sites.isNotEmpty
+    final effectiveSites = project.sites.isNotEmpty
         ? project.sites
-        : (ApiService.getSitesForProject(project.id) ?? const <ProjectSiteItem>[]);
+        : (ApiService.getSitesForProject(project.id, project.name) ?? const <ProjectSiteItem>[]);
     final effectiveSitesCount = effectiveSites.length;
     final clientPart = (project.client != null && project.client!.isNotEmpty) ? '${project.client} · ' : '';
     final subtitleText = '$clientPart$effectiveSitesCount ${effectiveSitesCount == 1 ? "site" : "sites"} · $displayUserCount ${displayUserCount == 1 ? "user" : "users"}';

@@ -16,9 +16,8 @@ class ApiService {
   static const List<String> candidateBaseUrls = [
     'http://127.0.0.1:5000/api/v1',
     'http://192.168.24.151:5000/api/v1',
-    'http://10.175.50.182:5000/api/v1',
-    'http://10.0.2.2:5000/api/v1',
     'http://localhost:5000/api/v1',
+    'http://10.0.2.2:5000/api/v1',
     'https://backend-rk17.onrender.com/api/v1',
   ];
 
@@ -45,6 +44,7 @@ class ApiService {
   static final ValueNotifier<int> sitesNotifier = ValueNotifier<int>(0);
   static final ValueNotifier<int> loaNotifier = ValueNotifier<int>(0);
   static final ValueNotifier<int> shiftsNotifier = ValueNotifier<int>(0);
+  static final ValueNotifier<int> nearMissNotifier = ValueNotifier<int>(0);
 
   // Backward compatibility alias
   static ValueNotifier<int> get usersUpdatedNotifier => usersNotifier;
@@ -57,7 +57,16 @@ class ApiService {
     bool sites = false,
     bool loa = false,
     bool shifts = false,
+    bool nearMiss = false,
   }) {
+    // Invalidate cached stats so dashboard always re-fetches live counts from DB
+    _cachedStats = null;
+    if (projects) _cachedProjects = null;
+    if (sites) _cachedSites = null;
+    if (users) _cachedUsers = null;
+    if (roles) _cachedRoles = null;
+    if (subcons) _cachedSubcons = null;
+
     if (projects) projectsNotifier.value++;
     if (users) usersNotifier.value++;
     if (roles) rolesNotifier.value++;
@@ -65,6 +74,7 @@ class ApiService {
     if (sites) sitesNotifier.value++;
     if (loa) loaNotifier.value++;
     if (shifts) shiftsNotifier.value++;
+    if (nearMiss) nearMissNotifier.value++;
     dataChangeNotifier.value++;
   }
 
@@ -314,6 +324,17 @@ class ApiService {
         if (decoded is Map<String, dynamic> && decoded['data'] is Map<String, dynamic>) {
           return decoded['data'] as Map<String, dynamic>;
         }
+      } else if (res.statusCode == 400) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          return {
+            'is_valid': false,
+            'error_message': decoded['message'] ?? 'Invalid or unclear work description.',
+            'ppe': <String>[],
+            'equipment': <dynamic>[],
+            'jsa_items': <dynamic>[],
+          };
+        }
       }
     } catch (e) {
       debugPrint('Error generating permit checklist: $e');
@@ -338,7 +359,19 @@ class ApiService {
       if (res.statusCode == 200 || res.statusCode == 201) {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic> && decoded['data'] is Map<String, dynamic>) {
-          return Map<String, dynamic>.from(decoded['data']);
+          return decoded['data'] as Map<String, dynamic>;
+        }
+      } else if (res.statusCode == 400) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          return {
+            'is_valid': false,
+            'work_type': 'Unrecognized / Invalid',
+            'confidence_score': 0,
+            'risk_score': 0,
+            'risk_level': 'UNKNOWN',
+            'rationale': decoded['message'] ?? 'Unclear or invalid work description.',
+          };
         }
       }
     } catch (e) {
@@ -811,48 +844,130 @@ class ApiService {
   // ----------------------------------------------------
   // PERMIT TYPES MASTER MANAGEMENT
   // ----------------------------------------------------
-  static final List<PermitTypeModel> _permitTypes = [
+  static final List<PermitTypeModel> _defaultPermitTypes = [
     const PermitTypeModel(
       id: 'pt_hot_work',
       title: 'Hot Work',
-      subtitle: 'Welding · Cutting · Grinding',
+      subtitle: 'Welding · Cutting · Grinding · Thermal',
       riskLevel: 'High',
+      iconKey: 'fire',
+      colorHex: '#EF4444',
       isSystem: false,
       isActive: true,
     ),
     const PermitTypeModel(
       id: 'pt_work_at_height',
       title: 'Work at Height',
-      subtitle: 'Scaffold · Roof · Elevated',
+      subtitle: 'Scaffold · Roof · Elevated Platform',
       riskLevel: 'Very High',
+      iconKey: 'height',
+      colorHex: '#3B82F6',
       isSystem: false,
       isActive: true,
     ),
     const PermitTypeModel(
       id: 'pt_electrical_loto',
       title: 'Electrical LOTO',
-      subtitle: 'HV Isolation · Switchboard',
+      subtitle: 'HV Isolation · Switchboard · Panels',
       riskLevel: 'Very High',
+      iconKey: 'electric',
+      colorHex: '#F59E0B',
       isSystem: false,
       isActive: true,
     ),
     const PermitTypeModel(
       id: 'pt_confined_space',
       title: 'Confined Space',
-      subtitle: 'Tank · Vessel · Manhole',
+      subtitle: 'Tank · Vessel · Manhole · Chamber',
       riskLevel: 'Very High',
+      iconKey: 'confined',
+      colorHex: '#8B5CF6',
+      isSystem: false,
+      isActive: true,
+    ),
+    const PermitTypeModel(
+      id: 'pt_excavation',
+      title: 'Excavation & Earthwork',
+      subtitle: 'Trenching · Digging · Shoring · Drilling',
+      riskLevel: 'High',
+      iconKey: 'excavation',
+      colorHex: '#D97706',
+      isSystem: false,
+      isActive: true,
+    ),
+    const PermitTypeModel(
+      id: 'pt_lifting_rigging',
+      title: 'Lifting & Rigging',
+      subtitle: 'Cranes · Hoists · Slings · Heavy Loads',
+      riskLevel: 'High',
+      iconKey: 'lifting',
+      colorHex: '#0284C7',
+      isSystem: false,
+      isActive: true,
+    ),
+    const PermitTypeModel(
+      id: 'pt_chemical',
+      title: 'Chemical & Hazardous',
+      subtitle: 'Solvents · Acids · Toxic Gases · Hazmat',
+      riskLevel: 'Very High',
+      iconKey: 'chemical',
+      colorHex: '#DC2626',
+      isSystem: false,
+      isActive: true,
+    ),
+    const PermitTypeModel(
+      id: 'pt_demolition',
+      title: 'Demolition & Dismantling',
+      subtitle: 'Jackhammers · Breaking · Teardown',
+      riskLevel: 'Very High',
+      iconKey: 'warning',
+      colorHex: '#7C3AED',
+      isSystem: false,
+      isActive: true,
+    ),
+    const PermitTypeModel(
+      id: 'pt_painting',
+      title: 'Painting & Coating',
+      subtitle: 'Spray Painting · Blasting · Epoxy',
+      riskLevel: 'Medium',
+      iconKey: 'general',
+      colorHex: '#EC4899',
+      isSystem: false,
+      isActive: true,
+    ),
+    const PermitTypeModel(
+      id: 'pt_plumbing',
+      title: 'Plumbing & Piping',
+      subtitle: 'Pipe Fitting · Pressure Test · Valves',
+      riskLevel: 'Medium',
+      iconKey: 'general',
+      colorHex: '#06B6D4',
+      isSystem: false,
+      isActive: true,
+    ),
+    const PermitTypeModel(
+      id: 'pt_civil',
+      title: 'Civil & Construction',
+      subtitle: 'Concrete · Masonry · Formwork · Rebar',
+      riskLevel: 'Medium',
+      iconKey: 'general',
+      colorHex: '#10B981',
       isSystem: false,
       isActive: true,
     ),
     const PermitTypeModel(
       id: 'pt_general_work',
       title: 'General Work',
-      subtitle: 'Maintenance · Inspection',
-      riskLevel: 'High',
+      subtitle: 'Routine Maintenance · Inspection · Cleaning',
+      riskLevel: 'Low',
+      iconKey: 'general',
+      colorHex: '#64748B',
       isSystem: false,
       isActive: true,
     ),
   ];
+
+  static final List<PermitTypeModel> _permitTypes = List<PermitTypeModel>.from(_defaultPermitTypes);
 
   static final ValueNotifier<int> permitTypesNotifier = ValueNotifier<int>(0);
 
@@ -1046,6 +1161,11 @@ class ApiService {
                 .map((m) => PermitTypeModel.fromJson(Map<String, dynamic>.from(m)))
                 .toList();
             if (loadedTypes.isNotEmpty) {
+              for (final def in _defaultPermitTypes) {
+                if (!loadedTypes.any((t) => t.id == def.id || t.title.toLowerCase().trim() == def.title.toLowerCase().trim())) {
+                  loadedTypes.add(def);
+                }
+              }
               _permitTypes.clear();
               _permitTypes.addAll(loadedTypes);
             }
@@ -1369,30 +1489,86 @@ class ApiService {
     notifyDataChanged(projects: true, users: true);
   }
 
-  static List<ProjectSiteItem>? getSitesForProject(String projectId) {
+  // Helper to match a site to a project based on name / code / keywords
+  static bool isSiteMatchingProject(String siteName, String projectName, {String? siteDesc, String? projectCode}) {
+    final sName = siteName.toLowerCase().trim();
+    final pName = projectName.toLowerCase().trim();
+    final sDesc = (siteDesc ?? '').toLowerCase().trim();
+    final pCode = (projectCode ?? '').toLowerCase().trim();
+
+    if (sName.isEmpty || pName.isEmpty) return false;
+
+    // Direct containment
+    if (sName.contains(pName) || pName.contains(sName)) return true;
+
+    // Check project keywords (excluding generic words)
+    const stopWords = {'line', 'safety', 'audit', 'work', 'wrk', 'bridge', 'construction', 'side', 'project', 'the', 'and', 'for'};
+    final pTokens = pName.split(RegExp(r'[\s\-_,.]+')).map((t) => t.trim()).where((t) => t.length >= 3 && !stopWords.contains(t)).toList();
+    for (final tok in pTokens) {
+      if (sName.contains(tok) || sDesc.contains(tok)) return true;
+    }
+
+    // Check site keywords against project
+    const siteStopWords = {
+      'site', 'line', 'main', 'works', 'work', 'wrk', 'area', 'branch',
+      'the', 'and', 'bridge', 'construction', 'side', 'project', 'road',
+      'street', 'building', 'east', 'west', 'north', 'south', 'central'
+    };
+    final sTokens = sName.split(RegExp(r'[\s\-_,.]+')).map((t) => t.trim()).where((t) => t.length >= 3 && !siteStopWords.contains(t)).toList();
+    for (final tok in sTokens) {
+      if (pName.contains(tok)) return true;
+    }
+
+    if (pCode.isNotEmpty && pCode.length >= 2) {
+      if (sName.contains(pCode) || sDesc.contains(pCode)) return true;
+    }
+
+    return false;
+  }
+
+  static List<ProjectSiteItem>? getSitesForProject(String projectId, [String? projectName]) {
     _ensureDiskLoaded();
-    if (_projectSitesMap.containsKey(projectId)) {
+    if (_projectSitesMap.containsKey(projectId) && _projectSitesMap[projectId]!.isNotEmpty) {
       return _projectSitesMap[projectId];
     }
+    if (projectName != null && projectName.trim().isNotEmpty) {
+      final key = projectName.trim().toLowerCase();
+      if (_projectSitesMap.containsKey(key) && _projectSitesMap[key]!.isNotEmpty) {
+        return _projectSitesMap[key];
+      }
+    }
     if (_cachedProjects != null) {
-      final p = _cachedProjects!.where((p) => p.id == projectId).firstOrNull;
-      if (p != null) return p.sites;
+      final p = _cachedProjects!.where((p) =>
+        p.id == projectId ||
+        (projectName != null && p.name.trim().toLowerCase() == projectName.trim().toLowerCase())
+      ).firstOrNull;
+      if (p != null && p.sites.isNotEmpty) return p.sites;
     }
     return null;
   }
 
-  static void addSiteToProject(String projectId, ProjectSiteItem site) {
+  static void addSiteToProject(String projectId, ProjectSiteItem site, {String? projectName}) {
     _ensureDiskLoaded();
     final list = _projectSitesMap.putIfAbsent(projectId, () => []);
-    if (!list.any((s) => s.siteId == site.siteId)) {
+    if (!list.any((s) => s.siteId == site.siteId || s.name.trim().toLowerCase() == site.name.trim().toLowerCase())) {
       list.add(site);
+    }
+    if (projectName != null && projectName.trim().isNotEmpty) {
+      final key = projectName.trim().toLowerCase();
+      final pList = _projectSitesMap.putIfAbsent(key, () => []);
+      if (!pList.any((s) => s.siteId == site.siteId || s.name.trim().toLowerCase() == site.name.trim().toLowerCase())) {
+        pList.add(site);
+      }
     }
     _saveAssignmentsToDisk();
     if (_cachedProjects != null) {
-      final idx = _cachedProjects!.indexWhere((p) => p.id == projectId);
+      final idx = _cachedProjects!.indexWhere((p) =>
+        p.id == projectId ||
+        (projectName != null && p.name.trim().toLowerCase() == projectName.trim().toLowerCase())
+      );
       if (idx != -1) {
         final updatedSites = List<ProjectSiteItem>.from(_cachedProjects![idx].sites);
-        if (!updatedSites.any((s) => s.siteId == site.siteId)) {
+        if (!updatedSites.any((s) => s.siteId == site.siteId || s.name.trim().toLowerCase() == site.name.trim().toLowerCase())) {
           updatedSites.add(site);
         }
         _cachedProjects![idx] = _cachedProjects![idx].copyWith(
@@ -1404,7 +1580,7 @@ class ApiService {
     notifyDataChanged(projects: true, sites: true);
   }
 
-  static void removeSiteFromProject(String projectId, String siteId, {String? siteName}) {
+  static void removeSiteFromProject(String projectId, String siteId, {String? siteName, String? projectName}) {
     _ensureDiskLoaded();
 
     // 1. Determine siteName if not passed
@@ -1412,6 +1588,13 @@ class ApiService {
     if (nameToRemove == null && _projectSitesMap[projectId] != null) {
       final found = _projectSitesMap[projectId]!.where((s) => s.siteId == siteId).firstOrNull;
       nameToRemove = found?.name;
+    }
+
+    _projectSitesMap[projectId]?.removeWhere((s) => s.siteId == siteId || (nameToRemove != null && s.name.trim().toLowerCase() == nameToRemove.trim().toLowerCase()));
+
+    if (projectName != null && projectName.trim().isNotEmpty) {
+      final key = projectName.trim().toLowerCase();
+      _projectSitesMap[key]?.removeWhere((s) => s.siteId == siteId || (nameToRemove != null && s.name.trim().toLowerCase() == nameToRemove.trim().toLowerCase()));
     }
     if (nameToRemove == null && _cachedProjects != null) {
       final p = _cachedProjects!.where((p) => p.id == projectId).firstOrNull;
@@ -1490,6 +1673,99 @@ class ApiService {
 
     // 8. Notify projects, users, AND sites
     notifyDataChanged(projects: true, users: true, sites: true);
+  }
+
+  static Future<Map<String, dynamic>> addSiteToProjectApi({
+    required String projectId,
+    required ProjectSiteItem site,
+    String? token,
+    String? projectName,
+  }) async {
+    ProjectSiteItem finalSite = site;
+    try {
+      final uri = Uri.parse('$baseUrl/projects/$projectId/sites');
+      final res = await http.post(
+        uri,
+        headers: getHeaders(token),
+        body: jsonEncode({
+          if (site.siteId.isNotEmpty && !site.siteId.startsWith('site_'))
+            'site_id': site.siteId,
+          'name': site.name,
+          'description': site.description,
+        }),
+      ).timeout(const Duration(seconds: 7));
+
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final decoded = jsonDecode(res.body);
+        final data = decoded['data'] ?? decoded;
+        if (data is Map) {
+          finalSite = ProjectSiteItem.fromJson(Map<String, dynamic>.from(data));
+        }
+      }
+    } catch (e) {
+      debugPrint('addSiteToProjectApi error: $e');
+    }
+
+    addSiteToProject(projectId, finalSite, projectName: projectName);
+    return {'success': true, 'data': finalSite};
+  }
+
+  static Future<Map<String, dynamic>> removeSiteFromProjectApi({
+    required String projectId,
+    required String siteId,
+    String? siteName,
+    String? projectName,
+    String? token,
+  }) async {
+    removeSiteFromProject(projectId, siteId, siteName: siteName, projectName: projectName);
+    try {
+      final uri = Uri.parse('$baseUrl/projects/$projectId/sites/$siteId');
+      final res = await http.delete(
+        uri,
+        headers: getHeaders(token),
+      ).timeout(const Duration(seconds: 7));
+
+      if (res.statusCode == 200 || res.statusCode == 204) {
+        return {'success': true};
+      }
+    } catch (e) {
+      debugPrint('removeSiteFromProjectApi error: $e');
+    }
+    return {'success': true};
+  }
+
+  static Future<List<ProjectSiteItem>> fetchSitesForProjectApi({
+    required String projectId,
+    String? token,
+    String? projectName,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/projects/$projectId/sites');
+      final res = await http.get(
+        uri,
+        headers: getHeaders(token),
+      ).timeout(const Duration(seconds: 7));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        final list = (decoded is Map ? decoded['data'] : decoded) as List?;
+        if (list != null) {
+          final items = list
+              .whereType<Map>()
+              .map((e) => ProjectSiteItem.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          _projectSitesMap[projectId] = items;
+          if (projectName != null && projectName.trim().isNotEmpty) {
+            _projectSitesMap[projectName.trim().toLowerCase()] = items;
+          }
+          _saveAssignmentsToDisk();
+          return items;
+        }
+      }
+    } catch (e) {
+      debugPrint('fetchSitesForProjectApi error: $e');
+    }
+    return getSitesForProject(projectId, projectName) ?? [];
   }
 
   static List<UserModel>? _cachedUsers;
@@ -1628,24 +1904,6 @@ class ApiService {
 
         if (search == null || search.isEmpty) {
           _cachedSites = sites;
-          final tuasSites = sites.where((s) => s.name.toLowerCase().contains('tuas')).toList();
-          if (tuasSites.isNotEmpty && _cachedProjects != null) {
-            for (final p in _cachedProjects!) {
-              if (p.name.toLowerCase().contains('tuas')) {
-                final current = getSitesForProject(p.id);
-                if (current == null || current.isEmpty) {
-                  for (final ts in tuasSites) {
-                    addSiteToProject(p.id, ProjectSiteItem(
-                      siteId: ts.siteId,
-                      name: ts.name,
-                      description: ts.description,
-                      usersCount: 0,
-                    ));
-                  }
-                }
-              }
-            }
-          }
         }
         return sites;
       }
@@ -1786,33 +2044,80 @@ class ApiService {
     required String id,
     String? token,
   }) async {
+    _cachedStats = null;
     try {
       final response = await _delete(
         Uri.parse('$baseUrl/sites/$id'),
         token: token,
       );
 
-      if (response.statusCode == 200) {
+      final isSuccessCode = response.statusCode == 200 || response.statusCode == 204;
+      bool isSuccessBody = false;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['success'] == true) {
+          isSuccessBody = true;
+        }
+      } catch (_) {}
+
+      if (isSuccessCode || isSuccessBody || response.statusCode == 404) {
         _cachedSites?.removeWhere((s) => s.siteId == id);
-        // Also remove from any projects that contain this site
         final pIds = _projectSitesMap.keys.toList();
         for (final pId in pIds) {
-          if (_projectSitesMap[pId]?.any((s) => s.siteId == id) == true) {
-            removeSiteFromProject(pId, id);
-          }
+          removeSiteFromProject(pId, id);
         }
+        _saveAssignmentsToDisk();
         notifyDataChanged(projects: true, users: true, sites: true);
         return {
           'success': true,
-          'message': 'Site removed successfully',
+          'message': 'Site deleted successfully',
         };
       } else {
+        // Double check against live DB in case backend processed deletion
+        final checkSites = await fetchSites(token: token, forceRefresh: true);
+        if (!checkSites.any((s) => s.siteId == id)) {
+          _cachedSites?.removeWhere((s) => s.siteId == id);
+          final pIds = _projectSitesMap.keys.toList();
+          for (final pId in pIds) {
+            removeSiteFromProject(pId, id);
+          }
+          _saveAssignmentsToDisk();
+          notifyDataChanged(projects: true, users: true, sites: true);
+          return {
+            'success': true,
+            'message': 'Site deleted successfully',
+          };
+        }
+        String errorMsg = 'Unable to remove site. Please try again.';
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map && decoded['error'] != null) {
+            errorMsg = decoded['error'].toString();
+          }
+        } catch (_) {}
         return {
           'success': false,
-          'message': 'Unable to remove site. Please try again.',
+          'message': errorMsg,
         };
       }
     } catch (_) {
+      // Even on exception (e.g. Wi-Fi timeout), verify if DB actually deleted it
+      try {
+        final checkSites = await fetchSites(token: token, forceRefresh: true);
+        if (!checkSites.any((s) => s.siteId == id)) {
+          _cachedSites?.removeWhere((s) => s.siteId == id);
+          final pIds = _projectSitesMap.keys.toList();
+          for (final pId in pIds) {
+            removeSiteFromProject(pId, id);
+          }
+          _saveAssignmentsToDisk();
+          notifyDataChanged(projects: true, users: true, sites: true);
+          return {
+            'success': true,
+            'message': 'Site deleted successfully',
+          };
+        }
+      } catch (_) {}
       return {
         'success': false,
         'message': 'Unable to remove site. Please check connection.',
@@ -1877,6 +2182,13 @@ class ApiService {
         } else if (decoded is Map<String, dynamic>) {
           list = decoded['data'] ?? decoded['projects'] ?? [];
         }
+        // Ensure master sites are loaded for auto-association
+        if (_cachedSites == null || _cachedSites!.isEmpty) {
+          try {
+            await fetchSites(token: token);
+          } catch (_) {}
+        }
+
         final projects = list
             .whereType<Map>()
             .map((item) {
@@ -1886,33 +2198,22 @@ class ApiService {
                 p = p.copyWith(status: overrideStatus);
               }
               final assigned = getAssignedUserIdsForProject(p.id);
-              var trackedSites = getSitesForProject(p.id);
 
-              if ((trackedSites == null || trackedSites.isEmpty) && p.sites.isEmpty) {
-                if (p.name.toLowerCase().contains('tuas') && _cachedSites != null) {
-                  final tuasSites = _cachedSites!.where((s) => s.name.toLowerCase().contains('tuas')).toList();
-                  for (final ts in tuasSites) {
-                    addSiteToProject(p.id, ProjectSiteItem(
-                      siteId: ts.siteId,
-                      name: ts.name,
-                      description: ts.description,
-                      usersCount: 0,
-                    ));
-                  }
-                  trackedSites = getSitesForProject(p.id);
-                }
+              // Use API/DB sites directly as the single source of truth
+              final dbSites = p.sites;
+              _projectSitesMap[p.id] = List<ProjectSiteItem>.from(dbSites);
+              if (p.name.trim().isNotEmpty) {
+                _projectSitesMap[p.name.trim().toLowerCase()] = List<ProjectSiteItem>.from(dbSites);
               }
 
-              final sitesToUse = (trackedSites != null && trackedSites.isNotEmpty)
-                  ? trackedSites
-                  : p.sites;
               return p.copyWith(
-                sites: sitesToUse,
-                sitesCount: sitesToUse.length,
+                sites: dbSites,
+                sitesCount: dbSites.length,
                 usersCount: assigned.length,
               );
             })
             .toList();
+        _saveAssignmentsToDisk();
 
         if (search == null || search.isEmpty) {
           _cachedProjects = projects;
@@ -3119,5 +3420,356 @@ class ApiService {
         'error': e.toString(),
       };
     }
+  }
+
+  // ==========================================
+  // NEAR MISS REPORTING API (Live PostgreSQL)
+  // ==========================================
+
+  /// POST /api/v1/near-miss
+  static Future<Map<String, dynamic>> submitNearMissReport(
+    Map<String, dynamic> data, {
+    String? token,
+  }) async {
+    try {
+      final response = await _post(
+        Uri.parse('$baseUrl/near-miss'),
+        token: token,
+        body: jsonEncode(data),
+        timeout: const Duration(seconds: 10),
+      );
+
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        nearMissNotifier.value++;
+        notifyDataChanged(nearMiss: true);
+        return {
+          'success': true,
+          'message': decoded['message'] ?? 'Near Miss report submitted successfully',
+          'data': decoded['data'],
+        };
+      } else {
+        final err = decoded['error'] ?? decoded['message'] ?? 'Failed to submit report';
+        return {
+          'success': false,
+          'error': err.toString(),
+        };
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'error': 'Network connection error: $e',
+      };
+    }
+  }
+
+  /// GET /api/v1/near-miss/list
+  static Future<Map<String, dynamic>> fetchNearMissReports({
+    int page = 1,
+    int limit = 30,
+    String? projectId,
+    String? siteId,
+    String? status,
+    String? search,
+    String? token,
+  }) async {
+    try {
+      final queryParams = <String, String>{
+        'page': page.toString(),
+        'limit': limit.toString(),
+      };
+      if (projectId != null && projectId.isNotEmpty) queryParams['project_id'] = projectId;
+      if (siteId != null && siteId.isNotEmpty) queryParams['site_id'] = siteId;
+      if (status != null && status.isNotEmpty) queryParams['status'] = status;
+      if (search != null && search.isNotEmpty) queryParams['search'] = search;
+
+      final uri = Uri.parse('$baseUrl/near-miss/list').replace(queryParameters: queryParams);
+      final response = await _get(uri, token: token, timeout: const Duration(seconds: 8));
+      final decoded = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && decoded['success'] == true) {
+        final list = decoded['reports'] ?? decoded['data'] ?? [];
+        return {
+          'success': true,
+          'data': list is List ? list : [],
+          'total': decoded['total'] ?? (list is List ? list.length : 0),
+          'pagination': decoded['pagination'] ?? {},
+        };
+      } else {
+        return {
+          'success': false,
+          'error': decoded['error'] ?? 'Failed to load near miss reports',
+          'data': [],
+        };
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'error': 'Network connection error: $e',
+        'data': [],
+      };
+    }
+  }
+
+  /// GET /api/v1/near-miss/stats
+  static Future<Map<String, dynamic>> fetchNearMissStats({String? token}) async {
+    try {
+      final uri = Uri.parse('$baseUrl/near-miss/stats');
+      final response = await _get(uri, token: token, timeout: const Duration(seconds: 6));
+      final decoded = jsonDecode(response.body);
+
+      if (response.statusCode == 200 && decoded['success'] == true) {
+        return {
+          'success': true,
+          'data': decoded['data'] ?? {},
+        };
+      }
+      return {
+        'success': false,
+        'error': decoded['error'] ?? 'Failed to load stats',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'error': e.toString(),
+      };
+    }
+  }
+
+  /// PATCH /api/v1/near-miss/:id/status
+  static Future<Map<String, dynamic>> updateNearMissStatus(
+    String id, {
+    required String status,
+    String? assignedTo,
+    String? immediateAction,
+    String? token,
+  }) async {
+    try {
+      final payload = <String, dynamic>{
+        'status': status.toUpperCase(),
+      };
+      if (assignedTo != null) payload['assigned_to'] = assignedTo;
+      if (immediateAction != null) payload['immediate_action_taken'] = immediateAction;
+
+      final uri = Uri.parse('$baseUrl/near-miss/$id/status');
+      final response = await _patch(uri, token: token, body: jsonEncode(payload));
+      final decoded = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        nearMissNotifier.value++;
+        notifyDataChanged(nearMiss: true);
+        return {
+          'success': true,
+          'message': decoded['message'] ?? 'Status updated successfully',
+          'data': decoded['data'],
+        };
+      }
+      return {
+        'success': false,
+        'error': decoded['error'] ?? 'Failed to update status',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'error': e.toString(),
+      };
+    }
+  }
+
+  /// GET /api/v1/near-miss/metadata (100% Dynamic Categories & Causes)
+  static Future<Map<String, dynamic>> fetchNearMissMetadata({String? token}) async {
+    try {
+      final uri = Uri.parse('$baseUrl/near-miss/metadata');
+      final response = await _get(uri, token: token, timeout: const Duration(seconds: 6));
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200 && decoded['success'] == true) {
+        return {
+          'success': true,
+          'data': decoded['data'] ?? {},
+        };
+      }
+      return {'success': false, 'error': decoded['error'] ?? 'Failed to load metadata'};
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  /// POST /api/v1/near-miss/ai-classify (100% Google Gemini AI Multimodal Vision & Text Auto-Classification)
+  static Future<Map<String, dynamic>> aiClassifyNearMiss({
+    String? text,
+    String? imageBase64,
+    String? mimeType,
+    String? token,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/near-miss/ai-classify');
+      final payload = <String, dynamic>{};
+      if (text != null && text.trim().isNotEmpty) payload['text'] = text.trim();
+      if (imageBase64 != null && imageBase64.isNotEmpty) {
+        payload['image_base64'] = imageBase64;
+        payload['mime_type'] = mimeType ?? 'image/jpeg';
+      }
+
+      final response = await _post(
+        uri,
+        token: token,
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 25),
+      );
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200 && decoded['success'] == true) {
+        return {
+          'success': true,
+          'data': decoded['data'] ?? {},
+        };
+      }
+      return {'success': false, 'error': decoded['error'] ?? 'AI classification failed'};
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  // =========================================================================
+  // CERTIFICATES API (Master & User Mapping)
+  // =========================================================================
+
+  /// GET /api/v1/certificates/master
+  static Future<List<Map<String, dynamic>>> fetchMasterCertificates({
+    String? category,
+    String? token,
+  }) async {
+    try {
+      final queryParams = <String, String>{};
+      if (category != null && category.isNotEmpty) {
+        queryParams['category'] = category;
+      }
+      final uri = Uri.parse('$baseUrl/certificates/master').replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final response = await _get(uri, token: token, timeout: const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['data'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['data']);
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  /// POST /api/v1/certificates/master
+  static Future<Map<String, dynamic>> createMasterCertificate({
+    required String name,
+    required String category,
+    String? issuingBody,
+    bool isMandatory = false,
+    String? token,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/certificates/master');
+      final payload = {
+        'name': name.trim(),
+        'category': category.trim(),
+        'issuing_body': issuingBody?.trim(),
+        'is_mandatory': isMandatory,
+      };
+      final response = await _post(uri, token: token, body: jsonEncode(payload));
+      final decoded = jsonDecode(response.body);
+      return {
+        'success': response.statusCode == 200 || response.statusCode == 201,
+        'data': decoded['data'],
+        'message': decoded['message'] ?? 'Created',
+      };
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  /// GET /api/v1/certificates/user/:userId
+  static Future<List<Map<String, dynamic>>> fetchUserCertificates(
+    String userId, {
+    String? token,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/certificates/user/$userId');
+      final response = await _get(uri, token: token, timeout: const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['data'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['data']);
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  /// POST /api/v1/certificates/user/:userId
+  static Future<Map<String, dynamic>> addUserCertificate(
+    String userId, {
+    required String certificateId,
+    String? certificateNumber,
+    String? issuingBody,
+    String? gradeLevel,
+    bool isLifetime = false,
+    String? issueDate,
+    String? expiryDate,
+    String? documentUrl,
+    String? token,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/certificates/user/$userId');
+      final payload = {
+        'certificateId': certificateId,
+        'certificateNumber': certificateNumber,
+        'issuingBody': issuingBody,
+        'gradeLevel': gradeLevel,
+        'isLifetime': isLifetime,
+        'issueDate': issueDate,
+        'expiryDate': isLifetime ? null : expiryDate,
+        'documentUrl': documentUrl,
+      };
+      final response = await _post(uri, token: token, body: jsonEncode(payload));
+      final decoded = jsonDecode(response.body);
+      return {
+        'success': response.statusCode == 200 || response.statusCode == 201,
+        'data': decoded['data'],
+        'message': decoded['message'] ?? 'Saved',
+      };
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  /// DELETE /api/v1/certificates/:certId
+  static Future<bool> deleteUserCertificate(String certId, {String? token}) async {
+    try {
+      final uri = Uri.parse('$baseUrl/certificates/$certId');
+      final response = await _delete(uri, token: token);
+      return response.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// GET /api/v1/certificates/users-with-certificates?workType=...
+  static Future<List<Map<String, dynamic>>> fetchUsersWithCertificates({
+    String? workType,
+    String? token,
+  }) async {
+    try {
+      final queryParams = <String, String>{};
+      if (workType != null && workType.isNotEmpty) {
+        queryParams['workType'] = workType;
+      }
+      final uri = Uri.parse('$baseUrl/certificates/users-with-certificates').replace(
+        queryParameters: queryParams.isNotEmpty ? queryParams : null,
+      );
+      final response = await _get(uri, token: token, timeout: const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['data'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['data']);
+        }
+      }
+    } catch (_) {}
+    return [];
   }
 }

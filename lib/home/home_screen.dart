@@ -23,6 +23,7 @@ import '../more_options/toolbox/toolbox_talk_view.dart';
 import '../more_options/equipment/plant_and_equipment_view.dart';
 import '../more_options/inspections/site_desk_inspection_view.dart';
 import '../more_options/near_miss/near_miss_report_view.dart';
+import '../certificates/views/user_certificates_view.dart';
 import '../more_options/incident/incident_register_view.dart';
 import '../more_options/emergency/emergency_stop_view.dart';
 import '../more_options/audit/safety_walkaround_audit_view.dart';
@@ -182,6 +183,26 @@ class _HomeScreenState extends State<HomeScreen> {
         Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => DocumentTypesView(
+              user: widget.user,
+              onBack: () => Navigator.of(context).pop(),
+              onItemSelected: (selected) => _handleMenuSelection(selected),
+            ),
+          ),
+        ).then((_) {
+          if (mounted) {
+            setState(() {
+              _selectedMenuItem = _getItemNameForIndex(_currentIndex);
+            });
+          }
+        });
+        return;
+      }
+
+      if (lower.contains('certificate') || lower == 'user certificates') {
+        _selectedMenuItem = 'User Certificates';
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => UserCertificatesView(
               user: widget.user,
               onBack: () => Navigator.of(context).pop(),
               onItemSelected: (selected) => _handleMenuSelection(selected),

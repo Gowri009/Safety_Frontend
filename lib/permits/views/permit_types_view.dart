@@ -519,17 +519,15 @@ class _PermitTypesViewState extends State<PermitTypesView> {
   }
 
   String _formatDate(DateTime d) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     final dd = d.day.toString().padLeft(2, '0');
-    final mm = months[d.month - 1];
-    return '$dd $mm ${d.year}';
+    final mm = d.month.toString().padLeft(2, '0');
+    return '$dd-$mm-${d.year}';
   }
 
   String _formatTime(TimeOfDay t) {
-    final hour = t.hourOfPeriod == 0 ? 12 : t.hourOfPeriod;
+    final hh = t.hour.toString().padLeft(2, '0');
     final mm = t.minute.toString().padLeft(2, '0');
-    final period = t.period == DayPeriod.am ? 'AM' : 'PM';
-    return '${hour.toString().padLeft(2, '0')}:$mm $period';
+    return '$hh:$mm';
   }
 
   Future<void> _pickDate({required bool isStart}) async {
@@ -1537,20 +1535,20 @@ class _PermitTypesViewState extends State<PermitTypesView> {
   }
 
   // ----------------------------------------------------
-  // 6. WORK PERIOD CARD (Compact & Simple Design)
+  // 6. WORK PERIOD CARD (Exact 2x2 Grid Matching User Screenshot)
   // ----------------------------------------------------
   Widget _buildWorkPeriodCard() {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: const Color(0xFFE2E8F0)),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.02),
-            blurRadius: 6,
+            blurRadius: 8,
             offset: const Offset(0, 2),
           ),
         ],
@@ -1558,97 +1556,60 @@ class _PermitTypesViewState extends State<PermitTypesView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEFF6FF),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(
-                      Icons.schedule_rounded,
-                      size: 16,
-                      color: Color(0xFF2563EB),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'WORK PERIOD',
-                    style: GoogleFonts.outfit(
-                      color: const Color(0xFF0F172A),
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.6,
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.timelapse_rounded, size: 13, color: Color(0xFF2563EB)),
-                    const SizedBox(width: 5),
-                    Text(
-                      _calculateDurationBadge(),
-                      style: GoogleFonts.outfit(
-                        color: const Color(0xFF1E293B),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          Text(
+            'WORK PERIOD',
+            style: GoogleFonts.outfit(
+              color: const Color(0xFF475569),
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.8,
+            ),
           ),
           const SizedBox(height: 14),
+
+          // Row 1: Start Date & Start Time
           Row(
             children: [
               Expanded(
-                child: _buildProfessionalPeriodBlock(
-                  label: 'START',
-                  labelColor: const Color(0xFF0284C7),
-                  dateText: _formatDate(_startDate),
-                  timeText: _formatTime(_startTime),
-                  onDateTap: () => _pickDate(isStart: true),
-                  onTimeTap: () => _pickTime(isStart: true),
+                child: _buildWorkPeriodField(
+                  label: 'Start Date',
+                  value: _formatDate(_startDate),
+                  icon: Icons.calendar_today_outlined,
+                  onTap: () => _pickDate(isStart: true),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                  ),
-                  child: const Icon(
-                    Icons.arrow_forward_rounded,
-                    color: Color(0xFF64748B),
-                    size: 14,
-                  ),
-                ),
-              ),
+              const SizedBox(width: 14),
               Expanded(
-                child: _buildProfessionalPeriodBlock(
-                  label: 'END',
-                  labelColor: const Color(0xFFE11D48),
-                  dateText: _formatDate(_endDate),
-                  timeText: _formatTime(_endTime),
-                  onDateTap: () => _pickDate(isStart: false),
-                  onTimeTap: () => _pickTime(isStart: false),
+                child: _buildWorkPeriodField(
+                  label: 'Start Time',
+                  value: _formatTime(_startTime),
+                  icon: Icons.access_time_rounded,
+                  onTap: () => _pickTime(isStart: true),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 14),
+
+          // Row 2: End Date & End Time
+          Row(
+            children: [
+              Expanded(
+                child: _buildWorkPeriodField(
+                  label: 'End Date',
+                  value: _formatDate(_endDate),
+                  icon: Icons.calendar_today_outlined,
+                  onTap: () => _pickDate(isStart: false),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: _buildWorkPeriodField(
+                  label: 'End Time',
+                  value: _formatTime(_endTime),
+                  icon: Icons.access_time_rounded,
+                  onTap: () => _pickTime(isStart: false),
                 ),
               ),
             ],
@@ -1658,139 +1619,66 @@ class _PermitTypesViewState extends State<PermitTypesView> {
     );
   }
 
-  Widget _buildProfessionalPeriodBlock({
+  Widget _buildWorkPeriodField({
     required String label,
-    required Color labelColor,
-    required String dateText,
-    required String timeText,
-    required VoidCallback onDateTap,
-    required VoidCallback onTimeTap,
+    required String value,
+    required IconData icon,
+    required VoidCallback onTap,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: labelColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  label,
-                  style: GoogleFonts.outfit(
-                    color: labelColor,
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ),
-              const Icon(Icons.edit_calendar_outlined, size: 13, color: Color(0xFF94A3B8)),
-            ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.outfit(
+            color: const Color(0xFF64748B),
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
           ),
-          const SizedBox(height: 8),
-          InkWell(
-            onTap: onDateTap,
-            borderRadius: BorderRadius.circular(8),
+        ),
+        const SizedBox(height: 6),
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(12),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: const Color(0xFFF59E0B),
+                  width: 1.3,
+                ),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.calendar_today_rounded, size: 12, color: Color(0xFFF59E0B)),
-                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      dateText,
+                      value,
                       style: GoogleFonts.outfit(
                         color: const Color(0xFF0F172A),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
+                  ),
+                  Icon(
+                    icon,
+                    size: 13.5,
+                    color: const Color(0xFF334155),
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 6),
-          InkWell(
-            onTap: onTimeTap,
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.access_time_filled_rounded, size: 12, color: Color(0xFF2563EB)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      timeText,
-                      style: GoogleFonts.outfit(
-                        color: const Color(0xFF0F172A),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
-  String _calculateDurationBadge() {
-    final startDt = DateTime(
-      _startDate.year,
-      _startDate.month,
-      _startDate.day,
-      _startTime.hour,
-      _startTime.minute,
-    );
-    final endDt = DateTime(
-      _endDate.year,
-      _endDate.month,
-      _endDate.day,
-      _endTime.hour,
-      _endTime.minute,
-    );
-    final diff = endDt.difference(startDt);
-    if (diff.isNegative) {
-      return 'Invalid Time';
-    }
-    final totalMinutes = diff.inMinutes;
-    final hours = totalMinutes ~/ 60;
-    final mins = totalMinutes % 60;
-    if (hours == 0 && mins == 0) return '0 hrs';
-    if (mins == 0) return '$hours hrs';
-    return '${hours}h ${mins}m';
-  }
 
   // ----------------------------------------------------
   // 7. AI-REQUIRED PPE CARD

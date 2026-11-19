@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../services/api_service.dart';
 import '../../users/models/user_model.dart';
 import 'permit_submitted_success_view.dart';
+import 'permit_view.dart';
 
 class PermitSummaryView extends StatefulWidget {
   final Map<String, dynamic>? user;
@@ -84,33 +85,53 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
   }
 
   void _initApprovers() {
-    // Populate dynamic lists from available users or defaults
+    // Populate dynamic lists strictly from real database users
     final users = widget.availableUsers ?? [];
+    final allRealUserNames = users
+        .where((u) => u.isActive && !u.isSuperAdmin)
+        .map((u) => u.name.trim())
+        .where((n) => n.isNotEmpty)
+        .toSet()
+        .toList();
 
     _supervisorsList = users
-        .where((u) => u.role.toLowerCase().contains('supervisor'))
-        .map((u) => u.name)
+        .where((u) => u.isActive && u.role.toLowerCase().contains('supervisor'))
+        .map((u) => u.name.trim())
+        .where((n) => n.isNotEmpty)
+        .toSet()
         .toList();
     if (_supervisorsList.isEmpty) {
-      _supervisorsList = ['Daniel Lim', 'Ahmad Zaki', 'David Wong'];
+      _supervisorsList = allRealUserNames.isNotEmpty ? allRealUserNames : ['Site Supervisor'];
     }
     _selectedSupervisor = _supervisorsList.first;
 
     _safetyOfficersList = users
-        .where((u) => u.role.toLowerCase().contains('safety') || u.role.toLowerCase().contains('wso') || u.role.toLowerCase().contains('officer'))
-        .map((u) => u.name)
+        .where((u) =>
+            u.isActive &&
+            (u.role.toLowerCase().contains('safety') ||
+                u.role.toLowerCase().contains('wso') ||
+                u.role.toLowerCase().contains('officer')))
+        .map((u) => u.name.trim())
+        .where((n) => n.isNotEmpty)
+        .toSet()
         .toList();
     if (_safetyOfficersList.isEmpty) {
-      _safetyOfficersList = ['M. Rahman', 'Siti Fatimah', 'Ken Tan'];
+      _safetyOfficersList = allRealUserNames.isNotEmpty ? allRealUserNames : ['Safety Officer'];
     }
     _selectedSafetyOfficer = _safetyOfficersList.first;
 
     _projectManagersList = users
-        .where((u) => u.role.toLowerCase().contains('manager') || u.role.toLowerCase().contains('pm'))
-        .map((u) => u.name)
+        .where((u) =>
+            u.isActive &&
+            (u.role.toLowerCase().contains('manager') ||
+                u.role.toLowerCase().contains('pm') ||
+                u.role.toLowerCase().contains('admin')))
+        .map((u) => u.name.trim())
+        .where((n) => n.isNotEmpty)
+        .toSet()
         .toList();
     if (_projectManagersList.isEmpty) {
-      _projectManagersList = ['Grace Tan', 'Michael Chang', 'Alex Tan'];
+      _projectManagersList = allRealUserNames.isNotEmpty ? allRealUserNames : ['Project Manager'];
     }
     _selectedProjectManager = _projectManagersList.first;
   }
@@ -122,7 +143,7 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
         widget.user?['email']?.toString().split('@').first;
     return (rawName != null && rawName.toString().trim().isNotEmpty)
         ? rawName.toString().trim()
-        : 'Grace Lee';
+        : 'Registered Submitter';
   }
 
   String get _submitterCode {
@@ -244,8 +265,16 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
               permitNumber: generatedNumber,
               supervisorName: _selectedSupervisor,
               onViewPermits: () {
-                // Pop back to root or parent permit list
-                Navigator.of(context).popUntil((route) => route.isFirst);
+                // Navigate directly to PermitView with this project auto-expanded
+                Navigator.of(context).pushAndRemoveUntil(
+                  MaterialPageRoute(
+                    builder: (_) => PermitView(
+                      user: widget.user,
+                      initialProjectId: widget.projectId,
+                    ),
+                  ),
+                  (route) => route.isFirst,
+                );
               },
             ),
           ),

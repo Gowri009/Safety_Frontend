@@ -119,11 +119,13 @@ class CompanyAdminDrawer extends StatelessWidget {
                 _buildMenuItem(context, 'Sub Contractor'),
                 _buildMenuItem(context, 'Users (Own Company & Sub Contractor)'),
                 _buildMenuItem(context, 'Roles & Permissions'),
+                _buildMenuItem(context, 'User Certificates'),
                 _buildMenuItem(context, 'Letter of Appointment (LOA)'),
                 _buildMenuItem(context, 'Document Types'),
                 _buildMenuItem(context, 'Work Shift'),
                 _buildMenuItem(context, 'Permits'),
                 _buildMenuItem(context, 'Permit Types'),
+                _buildMenuItem(context, 'Report Near Miss'),
                 _buildMenuItem(context, 'My Profile'),
                 _buildSignOutItem(context),
 
