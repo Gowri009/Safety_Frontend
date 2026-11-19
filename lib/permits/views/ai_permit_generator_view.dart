@@ -31,6 +31,24 @@ class AiInferenceResult {
   });
 }
 
+class AiInferenceResult {
+  final String workType;
+  final int confidenceScore;
+  final int riskScore;
+  final String riskLevel;
+  final List<String> matchedKeywords;
+  final String rationale;
+
+  const AiInferenceResult({
+    required this.workType,
+    required this.confidenceScore,
+    required this.riskScore,
+    required this.riskLevel,
+    required this.matchedKeywords,
+    required this.rationale,
+  });
+}
+
 class AiPermitGeneratorView extends StatefulWidget {
   final Map<String, dynamic>? user;
   final int initialPermitTypeIndex;
@@ -361,7 +379,10 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
           final matchedKeywords = (geminiData['matched_keywords'] is List)
               ? (geminiData['matched_keywords'] as List).map((e) => e.toString()).toList()
               : <String>[];
+<<<<<<< HEAD
 
+=======
+>>>>>>> 6751974d30348e226f4a46ef5959a0d83e27ce48
           setState(() {
             _liveAiResult = AiInferenceResult(
               workType: geminiData['work_type'].toString(),
@@ -1917,6 +1938,16 @@ class _AiPermitGeneratorViewState extends State<AiPermitGeneratorView> {
     } catch (e) {
       debugPrint('AI Permit checklist check: $e');
     }
+
+    // 3. Fallback Synthesizer: If backend was slow or offline, synthesize complete 100% data
+    // so that when PermitTypesView opens, ZERO loading or shimmer occurs!
+    aiData ??= _synthesizeCompleteAiData(
+      workType: workType,
+      location: effectiveLocation,
+      shift: _selectedShift,
+      description: effectiveDesc,
+      inferred: inferredResult,
+    );
 
     if (!mounted) return;
 
