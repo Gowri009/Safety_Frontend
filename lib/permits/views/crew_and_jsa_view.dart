@@ -98,6 +98,11 @@ class CrewAndJsaView extends StatefulWidget {
 }
 
 class _CrewAndJsaViewState extends State<CrewAndJsaView> {
+  String get _effectiveWorkType =>
+      (widget.workType != null && widget.workType!.trim().isNotEmpty)
+          ? widget.workType!.trim()
+          : '';
+
   bool _isLoadingUsers = true;
   List<UserModel> _realUsers = [];
   final Set<String> _assignedUserIds = {};
@@ -143,91 +148,9 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
           .toList();
     }
 
-    // Ensure minimum 8 equipment and 8 PPE items
-    _ensureMinimumEquipmentAndPpe();
-
     // If equipment or JSA checklist items were not provided, fetch dynamically from Gemini AI
     if (_equipmentList.isEmpty || _jsaList.isEmpty) {
       _fetchAiDynamicItems();
-    }
-  }
-
-  void _ensureMinimumEquipmentAndPpe() {
-    final typeLower = (widget.workType ?? '').toLowerCase();
-    final descLower = (widget.workDescription ?? '').toLowerCase();
-
-    if (_equipmentList.length < 6) {
-      if (typeLower.contains('hot') || typeLower.contains('weld') || descLower.contains('lava')) {
-        _equipmentList = [
-          EquipmentItemModel(id: 'eq_1', name: 'Welding Machine WM-220 (Calibrated)', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_2', name: '4-Gas Atmospheric Detector (O2, LEL, CO, H2S)', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_3', name: 'CO2 Fire Extinguisher 9kg x 2', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_4', name: 'Fire-Retardant Welding Habitat / Screens x 3', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_5', name: 'Full-Body Harness + Double Lanyard', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_6', name: 'Local Exhaust Ventilation (LEV) 1.2 m/s', required: false, selected: true),
-          EquipmentItemModel(id: 'eq_7', name: 'Heavy-Duty Fiberglass Fire Blanket', required: false, selected: true),
-          EquipmentItemModel(id: 'eq_8', name: 'Spark Containment Arrestor & Grounding Clamp', required: false, selected: true),
-        ];
-      } else if (typeLower.contains('height')) {
-        _equipmentList = [
-          EquipmentItemModel(id: 'eq_1', name: 'Certified Fall Arrest Harness Kit', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_2', name: 'Tool Tethering Lanyards Kit', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_3', name: 'Scaffold Tag (Green / Valid)', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_4', name: 'Ground Exclusion Barricade Tape & Cones', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_5', name: 'Self-Retracting Lifeline (SRL) 15m', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_6', name: 'MEWP Platform / Scissor Lift (Inspected)', required: false, selected: true),
-          EquipmentItemModel(id: 'eq_7', name: 'Digital Anemometer (Wind Speed Monitor)', required: false, selected: true),
-          EquipmentItemModel(id: 'eq_8', name: 'Emergency Rescue Descent Device Kit', required: false, selected: true),
-        ];
-      } else {
-        _equipmentList = [
-          EquipmentItemModel(id: 'eq_1', name: 'Standard Certified First Aid Kit', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_2', name: 'Warning Tape & Safety Signage Board', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_3', name: 'Underground Cable & Pipe Locator (CAT & Genny)', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_4', name: 'Trench Shoring Box & Hydraulic Shields', required: true, selected: true),
-          EquipmentItemModel(id: 'eq_5', name: 'Submersible Dewatering Water Pump & Hose', required: false, selected: true),
-          EquipmentItemModel(id: 'eq_6', name: 'Atmospheric Gas Monitor (LEL, O2, CO)', required: false, selected: true),
-          EquipmentItemModel(id: 'eq_7', name: 'Perimeter Safety Guardrails & Mesh Cones', required: false, selected: true),
-          EquipmentItemModel(id: 'eq_8', name: 'Emergency Eyewash Station & Spill Kit', required: false, selected: true),
-        ];
-      }
-    }
-
-    if (_ppeList.length < 6) {
-      if (typeLower.contains('hot') || typeLower.contains('weld') || descLower.contains('lava')) {
-        _ppeList = [
-          'Full-face thermal welding shield (Shade 11 min)',
-          'FR coverall (EN ISO 11612)',
-          'Leather welding gloves',
-          'Safety boots S3',
-          'Ear protection (85 dB+)',
-          'P2 Respirator',
-          'High-temperature leather spats / apron',
-          'Safety helmet with heat deflection visor',
-        ];
-      } else if (typeLower.contains('height')) {
-        _ppeList = [
-          'Full-body fall arrest harness (EN 361)',
-          'Double elasticated lanyard with shock absorber (EN 355)',
-          'Safety helmet with 4-point chin strap (EN 397)',
-          'Anti-slip safety boots S3',
-          'Tool tethering wrist lanyards',
-          'High-visibility reflective vest (Class 2)',
-          'Anti-cut safety gloves (Level 5)',
-          'UV protection safety glasses (EN 166)',
-        ];
-      } else {
-        _ppeList = [
-          'Industrial safety helmet (EN 397)',
-          'High-visibility reflective vest (Class 2)',
-          'Steel-toe puncture-resistant boots S3',
-          'Cut-resistant safety gloves (Level 4)',
-          'Impact safety spectacles (EN 166)',
-          'FFP2 dust respirator mask',
-          'Hearing protection ear plugs (85 dB+)',
-          'Heavy-duty work trousers with knee pads',
-        ];
-      }
     }
   }
 
@@ -270,14 +193,12 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                   .toList();
             }
           }
-          _ensureMinimumEquipmentAndPpe();
           _isLoadingAiItems = false;
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
-          _ensureMinimumEquipmentAndPpe();
           _isLoadingAiItems = false;
         });
       }
@@ -351,61 +272,19 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
   }
 
   int _getAiMatchScore(UserModel user) {
-    // 1. Check real database certificate match first (Evaluated by backend with 99% for certified workers)
+    // 1. Check real backend AI-evaluated certificate match score
     final certData = _userCertDataMap[user.id];
     if (certData != null && certData['ai_match_score'] != null) {
       return (certData['ai_match_score'] as num).toInt();
     }
 
-    // 2. Client-side evaluation fallback if offline
-    final wt = (widget.workType ?? 'Hot Work').toLowerCase();
+    // 2. Score based on certified status
     final certsList = (certData?['certificates'] as List?) ?? [];
-
     if (certsList.isNotEmpty) {
-      bool domainMatched = false;
-      for (final c in certsList) {
-        final cMap = c is Map<String, dynamic> ? c : <String, dynamic>{};
-        final cName = (cMap['name'] ?? cMap['certificate_name'] ?? '').toString().toLowerCase();
-        final cCat = (cMap['category'] ?? '').toString().toLowerCase();
-
-        if (wt.contains('height') || wt.contains('scaffold') || wt.contains('roof')) {
-          if (cName.contains('height') || cName.contains('scaffold') || cName.contains('wah') || cName.contains('fall')) {
-            domainMatched = true;
-            break;
-          }
-        } else if (wt.contains('hot') || wt.contains('weld') || wt.contains('grind')) {
-          if (cName.contains('hot') || cName.contains('weld') || cName.contains('cutting') || cName.contains('flame')) {
-            domainMatched = true;
-            break;
-          }
-        } else if (wt.contains('confined') || wt.contains('tank')) {
-          if (cName.contains('confined') || cName.contains('gas') || cName.contains('tester') || cName.contains('space')) {
-            domainMatched = true;
-            break;
-          }
-        } else if (wt.contains('elect') || wt.contains('loto')) {
-          if (cName.contains('elect') || cName.contains('voltage') || cName.contains('switchboard') || cName.contains('lew')) {
-            domainMatched = true;
-            break;
-          }
-        } else if (wt.contains('lift') || wt.contains('crane') || wt.contains('rigg')) {
-          if (cName.contains('lift') || cName.contains('crane') || cName.contains('rigger') || cName.contains('signalman')) {
-            domainMatched = true;
-            break;
-          }
-        }
-
-        if (cName.contains(wt) || wt.contains(cName) || cCat.contains(wt) || wt.contains(cCat)) {
-          domainMatched = true;
-          break;
-        }
-      }
-
-      if (domainMatched) return 99;
-      return 75; // Certified worker in another domain
+      return 90;
     }
 
-    // 3. User has NO certificates: cap strictly below certified workers
+    // 3. Uncertified user role scoring
     final role = '${user.role} ${user.signinRoleName ?? ''} ${user.company}'.toLowerCase();
     if (role.contains('supervisor') || role.contains('engineer') || role.contains('safety') || role.contains('officer')) {
       return 60;
@@ -482,7 +361,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
           siteId: widget.siteId,
           workLocation: widget.workLocation ?? widget.siteName,
           workDescription: widget.workDescription,
-          workType: widget.workType,
+          workType: _effectiveWorkType.isNotEmpty ? _effectiveWorkType : widget.workType,
           startDate: widget.startDate,
           startTime: widget.startTime,
           endDate: widget.endDate,
@@ -616,7 +495,9 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'AI Recommended · ${widget.workType ?? 'Hot Work'} Permit',
+                      _effectiveWorkType.isNotEmpty
+                          ? 'AI Recommended · $_effectiveWorkType Permit'
+                          : 'AI Recommended Permit',
                       style: GoogleFonts.outfit(
                         color: const Color(0xFF94A3B8),
                         fontSize: 12,
@@ -638,7 +519,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
   // ---------------------------------------------------------------------------
   Widget _buildAiTopBanner() {
     final assignedCount = _assignedUserIds.length;
-    final workType = widget.workType ?? 'Hot Work';
+    final workType = _effectiveWorkType.isNotEmpty ? _effectiveWorkType : 'Permit';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -1262,7 +1143,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                     children: [
                       const TextSpan(text: 'JSA items were generated by AI based on '),
                       TextSpan(
-                        text: widget.workType ?? 'Hot Work',
+                        text: _effectiveWorkType.isNotEmpty ? _effectiveWorkType : 'Permit',
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                       const TextSpan(

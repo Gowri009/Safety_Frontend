@@ -119,7 +119,6 @@ class _PermitTypesViewState extends State<PermitTypesView> {
     if (widget.initialAiData != null) {
       _applyAiData(widget.initialAiData!);
     } else {
-      _initInstantChecklist();
       _fetchAiChecklist();
     }
   }
@@ -168,55 +167,20 @@ class _PermitTypesViewState extends State<PermitTypesView> {
     }
   }
 
-  void _computeDynamicScores() {
-    final typeLower = _workType.toLowerCase();
-    int baseScore = 65;
-    if (typeLower.contains('hot') || typeLower.contains('weld') || typeLower.contains('confined') || typeLower.contains('tank')) {
-      baseScore = 84;
-    } else if (typeLower.contains('height') || typeLower.contains('scaffold') || typeLower.contains('elect') || typeLower.contains('loto')) {
-      baseScore = 72;
-    } else if (typeLower.contains('excavat') || typeLower.contains('chemical') || typeLower.contains('lift')) {
-      baseScore = 68;
-    } else {
-      baseScore = 42;
-    }
-
-    if (_allHazards.isNotEmpty) {
-      double totalRpn = 0;
-      for (final h in _allHazards) {
-        totalRpn += h.rpn;
-      }
-      final avgRpn = totalRpn / _allHazards.length;
-      _riskScore = ((avgRpn / 25.0) * 100).round().clamp(20, 95);
-    } else {
-      _riskScore = baseScore;
-    }
-
-    if (_riskScore >= 75) {
-      _riskLevel = 'very_high';
-    } else if (_riskScore >= 55) {
-      _riskLevel = 'high';
-    } else if (_riskScore >= 35) {
-      _riskLevel = 'medium';
-    } else {
-      _riskLevel = 'low';
-    }
-
-    final hash = _workType.codeUnits.fold<int>(0, (prev, elem) => prev + elem);
-    _analysisScore = 92 + (hash % 7);
-  }
-
   String get _effectiveDescription {
     if (widget.workDescription != null && widget.workDescription!.trim().isNotEmpty) {
       return widget.workDescription!.trim();
     }
-    final match = ApiService.permitTypes.where(
-      (t) => t.title.toLowerCase().trim() == _workType.toLowerCase().trim(),
-    );
-    if (match.isNotEmpty && match.first.subtitle.trim().isNotEmpty) {
-      return match.first.subtitle.trim();
+    if (_workType.isNotEmpty) {
+      final match = ApiService.permitTypes.where(
+        (t) => t.title.toLowerCase().trim() == _workType.toLowerCase().trim(),
+      );
+      if (match.isNotEmpty && match.first.subtitle.trim().isNotEmpty) {
+        return match.first.subtitle.trim();
+      }
+      return '$_workType operations and safety controls';
     }
-    return '$_workType operations and safety controls';
+    return 'Permit operations and safety controls';
   }
 
   static String computeRpnLevel(dynamic rawLevel, int rpn) {
@@ -229,96 +193,15 @@ class _PermitTypesViewState extends State<PermitTypesView> {
     return 'low';
   }
 
-  void _initInstantChecklist() {
-    _ppeList = [
-      'Task-appropriate certified safety gloves',
-      'High-impact safety eye protection',
-      'Steel-toe puncture-resistant safety boots',
-      'High-visibility reflective safety vest',
-      'Industrial hard hat with chin strap',
-      'FFP2 / P3 Respiratory protection mask',
-      'Hearing protection ear defenders (85 dB+)',
-      'Arc-rated / Flame-retardant safety coverall',
-    ];
-    _allHazards = [
-      _HazardModel(
-        id: 'haz_instant_1',
-        title: 'Critical Operational & Structural Risks for $_workType',
-        likelihood: 'Likelihood 4/5 · Severity 4/5',
-        rpn: 14,
-        rpnLevel: 'very_high',
-        controls: [
-          _HazardControlItem(
-            id: 'ctrl_1',
-            text: 'Verify workspace barricaded and safety warning signs posted',
-            isChecked: false,
-            mandatory: true,
-          ),
-          _HazardControlItem(
-            id: 'ctrl_2',
-            text: 'Inspect primary energy isolation & calibrated lock-out tag-out protocols',
-            isChecked: false,
-            mandatory: true,
-          ),
-          _HazardControlItem(
-            id: 'ctrl_3',
-            text: 'Ensure certified supervisor briefings and tool-box talks conducted',
-            isChecked: false,
-            mandatory: true,
-          ),
-        ],
-      ),
-      _HazardModel(
-        id: 'haz_instant_2',
-        title: 'Equipment Mechanics & Hot Point Safety for $_workType',
-        likelihood: 'Likelihood 3/5 · Severity 3/5',
-        rpn: 10,
-        rpnLevel: 'high',
-        controls: [
-          _HazardControlItem(
-            id: 'ctrl_4',
-            text: 'Inspect tools and equipment for calibration and safety tags',
-            isChecked: false,
-            mandatory: true,
-          ),
-          _HazardControlItem(
-            id: 'ctrl_5',
-            text: 'Maintain designated fire watch buffer and combustible clearance',
-            isChecked: false,
-            mandatory: true,
-          ),
-        ],
-      ),
-      _HazardModel(
-        id: 'haz_instant_3',
-        title: 'General Site Hygiene & Work Area Housekeeping',
-        likelihood: 'Likelihood 2/5 · Severity 3/5',
-        rpn: 6,
-        rpnLevel: 'low',
-        controls: [
-          _HazardControlItem(
-            id: 'ctrl_6',
-            text: 'Maintain clear emergency exit routes and clear work perimeter',
-            isChecked: false,
-            mandatory: true,
-          ),
-          _HazardControlItem(
-            id: 'ctrl_7',
-            text: 'Keep appropriate emergency response and first-aid kits accessible',
-            isChecked: false,
-            mandatory: true,
-          ),
-        ],
-      ),
-    ];
-    _computeDynamicScores();
-  }
-
   String get _workType {
-    final t = widget.initialAiData?['work_type']?.toString() ??
-        widget.workType ??
-        'Hot Work';
-    return t;
+    if (widget.workType != null && widget.workType!.trim().isNotEmpty) {
+      return widget.workType!.trim();
+    }
+    final aiType = widget.initialAiData?['work_type']?.toString();
+    if (aiType != null && aiType.trim().isNotEmpty) {
+      return aiType.trim();
+    }
+    return '';
   }
 
   void _applyAiData(Map<String, dynamic> data) {
@@ -403,7 +286,10 @@ class _PermitTypesViewState extends State<PermitTypesView> {
     final effectiveLoc = _locationController.text.trim().isNotEmpty
         ? _locationController.text.trim()
         : (widget.workLocation ?? 'Building 4B – Level 3');
-    final effectiveDesc = widget.workDescription ?? '$_workType operations and safety controls';
+    final effectiveDesc = widget.workDescription ??
+        (_workType.isNotEmpty
+            ? '$_workType operations and safety controls'
+            : 'Permit operations and safety controls');
 
     try {
       // Secure Backend Dynamic AI Generation
@@ -949,7 +835,7 @@ class _PermitTypesViewState extends State<PermitTypesView> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  _isRefreshingAi ? 'Analyzing with Gemini AI...' : 'AI Analysis Complete',
+                  _isRefreshingAi ? 'Analyzing with AI Model...' : 'AI Analysis Complete',
                   style: GoogleFonts.outfit(
                     color: Colors.white,
                     fontSize: 15,
@@ -1269,7 +1155,7 @@ class _PermitTypesViewState extends State<PermitTypesView> {
                 _buildDraftRow(
                   label: 'Work Type',
                   child: Text(
-                    _workType,
+                    _workType.isNotEmpty ? _workType : 'Permit Type',
                     style: GoogleFonts.outfit(
                       color: const Color(0xFF0F172A),
                       fontSize: 13.5,

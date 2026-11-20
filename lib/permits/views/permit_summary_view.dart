@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../services/api_service.dart';
 import '../../users/models/user_model.dart';
+import '../../home/home_screen.dart';
 import 'permit_submitted_success_view.dart';
-import 'permit_view.dart';
 
 class PermitSummaryView extends StatefulWidget {
   final Map<String, dynamic>? user;
@@ -154,7 +154,10 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
     return rawId.toString();
   }
 
-  String get _effectiveWorkType => widget.workType ?? 'Hot Work – Welding / Cutting';
+  String get _effectiveWorkType =>
+      (widget.workType != null && widget.workType!.trim().isNotEmpty)
+          ? widget.workType!.trim()
+          : 'General Work';
   String get _effectiveRiskLevel => (widget.riskLevel ?? 'high').toUpperCase();
 
   String _formatDateTime(DateTime d, TimeOfDay t) {
@@ -213,14 +216,14 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
       );
 
       final permitPayload = {
-        'work_type': widget.workType ?? 'Hot Work',
+        'work_type': _effectiveWorkType,
         'project_name': widget.projectName ?? 'Marina Bay Integrated Tower',
         'project_id': widget.projectId,
         'site_name': widget.siteName ?? widget.workLocation ?? 'Jurong West Site 4',
         'site_id': widget.siteId,
         'location': widget.workLocation ?? widget.siteName ?? 'Building 4B – Level 3',
         'shift': widget.shift ?? 'Morning (07:00 – 15:00)',
-        'description': widget.workDescription ?? '${widget.workType ?? 'Hot Work'} operations',
+        'description': widget.workDescription ?? '$_effectiveWorkType operations',
         'risk_level': widget.riskLevel ?? 'high',
         'applicant_name': _submitterName,
         'applicant_code': _submitterCode,
@@ -265,15 +268,15 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
               permitNumber: generatedNumber,
               supervisorName: _selectedSupervisor,
               onViewPermits: () {
-                // Navigate directly to PermitView with this project auto-expanded
+                // Navigate directly to HomeScreen on Tab 4 (Permits) with full bottom nav & drawer working
                 Navigator.of(context).pushAndRemoveUntil(
                   MaterialPageRoute(
-                    builder: (_) => PermitView(
+                    builder: (_) => HomeScreen(
                       user: widget.user,
-                      initialProjectId: widget.projectId,
+                      initialIndex: 4,
                     ),
                   ),
-                  (route) => route.isFirst,
+                  (route) => false,
                 );
               },
             ),
@@ -562,7 +565,13 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
   // A. DARK SUMMARY HERO CARD
   // ---------------------------------------------------------------------------
   Widget _buildDarkSummaryCard() {
-    final title = '${widget.workType ?? 'Hot Work'} – ${widget.workDescription ?? 'Welding / Cutting'}, ${widget.workLocation ?? 'Building 4B – Level 3'}';
+    final descPart = (widget.workDescription != null && widget.workDescription!.trim().isNotEmpty)
+        ? widget.workDescription!.trim()
+        : 'Permit Operations';
+    final locPart = (widget.workLocation != null && widget.workLocation!.trim().isNotEmpty)
+        ? widget.workLocation!.trim()
+        : (widget.siteName ?? 'Site Area');
+    final title = '$_effectiveWorkType – $descPart, $locPart';
     final isHighRisk = _effectiveRiskLevel.contains('HIGH');
 
     return Container(
@@ -763,15 +772,7 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
   // ---------------------------------------------------------------------------
   Widget _buildCrewSection() {
     final crew = widget.assignedCrew ?? [];
-    final count = crew.isNotEmpty ? crew.length : 2;
-
-    // Fallbacks if list is empty
-    final displayCrew = crew.isNotEmpty
-        ? crew
-        : [
-            {'name': 'Raj Kumar', 'role': 'Welder / Hot Work Specialist'},
-            {'name': 'Wong Kah Fai', 'role': 'Fitter / Fire Watch Specialist'},
-          ];
+    final count = crew.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -793,12 +794,26 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: const Color(0xFFE2E8F0)),
           ),
-          child: Column(
-            children: displayCrew.asMap().entries.map((entry) {
-              final idx = entry.key;
-              final member = entry.value;
-              final name = member is Map ? (member['name'] ?? 'Worker') : member.toString();
-              final role = member is Map ? (member['role'] ?? 'Specialist') : 'Crew Member';
+          child: crew.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  child: Center(
+                    child: Text(
+                      'No crew members assigned',
+                      style: GoogleFonts.outfit(
+                        fontSize: 13,
+                        color: const Color(0xFF94A3B8),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                )
+              : Column(
+                  children: crew.asMap().entries.map((entry) {
+                    final idx = entry.key;
+                    final member = entry.value;
+                    final name = member is Map ? (member['name'] ?? 'Worker') : member.toString();
+                    final role = member is Map ? (member['role'] ?? 'Specialist') : 'Crew Member';
 
               return Column(
                 children: [

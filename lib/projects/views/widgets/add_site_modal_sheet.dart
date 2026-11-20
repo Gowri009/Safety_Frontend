@@ -92,7 +92,6 @@ class _AddSiteModalSheetState extends State<AddSiteModalSheet> {
       token: widget.token,
     );
 
-    if (!mounted) return;
     if (res['success'] != true || res['data'] == null) {
       setState(() => _isSubmitting = false);
       final errorMsg = res['error']?.toString() ?? 'Failed to create site with name "$name".';

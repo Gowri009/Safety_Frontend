@@ -113,6 +113,7 @@ class _PermitViewState extends State<PermitView> {
       final results = await Future.wait([
         ApiService.fetchProjects(token: _token, forceRefresh: forceRefresh),
         ApiService.fetchPermits(token: _token),
+        ApiService.fetchPermitTypes(token: _token),
       ]);
 
       if (!mounted) return;
@@ -283,10 +284,13 @@ class _PermitViewState extends State<PermitView> {
                     color: Colors.transparent,
                     child: InkWell(
                       onTap: () {
-                        widget.onMenuPressed?.call();
-                        try {
-                          _scaffoldKey.currentState?.openDrawer();
-                        } catch (_) {}
+                        if (widget.onMenuPressed != null) {
+                          widget.onMenuPressed!();
+                        } else {
+                          try {
+                            _scaffoldKey.currentState?.openDrawer();
+                          } catch (_) {}
+                        }
                       },
                       borderRadius: BorderRadius.circular(9),
                       child: Container(
@@ -341,6 +345,8 @@ class _PermitViewState extends State<PermitView> {
                     onTap: () {
                       if (widget.onBack != null) {
                         widget.onBack!();
+                      } else if (Navigator.of(context).canPop()) {
+                        Navigator.of(context).pop();
                       } else {
                         widget.onItemSelected?.call('Dashboard');
                       }

@@ -777,26 +777,20 @@ class _ProjectsViewState extends State<ProjectsView> {
 
     });
 
-    // 2. Call backend project site removal & delete API
-    final res = await ApiService.removeSiteFromProjectApi(
-      projectId: project.id,
-      siteId: site.siteId,
-      siteName: site.name,
-      projectName: project.name,
-      token: _token,
-    );
-    try {
-      await ApiService.deleteSite(id: site.siteId, token: _token);
-    } catch (_) {}
+    // 2. Instant feedback (0ms)
+    AppToast.success(context, 'Site removed successfully');
 
-    if (!mounted) return;
-
-    if (res['success'] == true) {
-      AppToast.success(context, 'Site removed successfully');
-    } else {
-      AppToast.error(context, 'Unable to remove site. Please try again.');
-    }
-
+    // 3. Call backend project site removal & delete API in parallel in background
+    Future.wait<dynamic>([
+      ApiService.removeSiteFromProjectApi(
+        projectId: project.id,
+        siteId: site.siteId,
+        siteName: site.name,
+        projectName: project.name,
+        token: _token,
+      ),
+      ApiService.deleteSite(id: site.siteId, token: _token),
+    ]).catchError((_) => <dynamic>[]);
   }
 
   void _toggleExpanded(String id) {

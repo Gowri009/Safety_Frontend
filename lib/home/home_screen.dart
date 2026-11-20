@@ -36,8 +36,9 @@ import '../sites/views/sites_view.dart';
 
 class HomeScreen extends StatefulWidget {
   final Map<String, dynamic>? user;
+  final int initialIndex;
 
-  const HomeScreen({super.key, this.user});
+  const HomeScreen({super.key, this.user, this.initialIndex = 0});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -45,9 +46,16 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  int _currentIndex = 0; // 0 = Home, 5 = Profile
-  String _selectedMenuItem = 'Dashboard';
+  late int _currentIndex;
+  late String _selectedMenuItem;
   int _dashboardRefreshKey = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentIndex = widget.initialIndex;
+    _selectedMenuItem = _getItemNameForIndex(_currentIndex);
+  }
 
   void _showLogoutDialog(BuildContext context) {
     showDialog(

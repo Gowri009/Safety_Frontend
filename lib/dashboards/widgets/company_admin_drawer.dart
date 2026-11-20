@@ -125,6 +125,7 @@ class CompanyAdminDrawer extends StatelessWidget {
                 _buildMenuItem(context, 'Work Shift'),
                 _buildMenuItem(context, 'Permits'),
                 _buildMenuItem(context, 'Permit Types'),
+                _buildMenuItem(context, 'Toolbox Meeting'),
                 _buildMenuItem(context, 'Report Near Miss'),
                 _buildMenuItem(context, 'My Profile'),
                 _buildSignOutItem(context),
@@ -176,7 +177,8 @@ class CompanyAdminDrawer extends StatelessWidget {
   }
 
   Widget _buildMenuItem(BuildContext context, String title) {
-    final bool isActive = activeItem.toLowerCase() == title.toLowerCase();
+    final bool isActive = activeItem.toLowerCase() == title.toLowerCase() ||
+        (title.toLowerCase().contains('toolbox') && activeItem.toLowerCase().contains('toolbox'));
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
