@@ -112,7 +112,7 @@ class _LoginScreenState extends State<LoginScreen> {
               'loginIdentifier': loginIdentifier,
               'password': password,
             }),
-          ).timeout(const Duration(seconds: 4));
+          ).timeout(const Duration(seconds: 25));
 
           if (res.statusCode == 200 || res.statusCode == 400 || res.statusCode == 401) {
             response = res;

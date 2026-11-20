@@ -162,6 +162,7 @@ class CompanyAdminDrawer extends StatelessWidget {
                 _buildSectionHeader(context, 'MAIN MENU'),
                 const SizedBox(height: 6),
                 ..._menuItems.map((item) => _buildMenuItem(context, item)),
+>>>>>>> c1053125174f3c5f2c71b799245be0aa0e721bf5
                 _buildSignOutItem(context),
 
                 const SizedBox(height: 24),
@@ -211,10 +212,8 @@ class CompanyAdminDrawer extends StatelessWidget {
   }
 
   Widget _buildMenuItem(BuildContext context, String title) {
-    final String active = activeItem.trim().toLowerCase();
-    final String target = title.trim().toLowerCase();
-    final bool isActive = active == target ||
-        (target == 'toolbox meeting' && (active == 'toolbox meetings' || active == 'toolbox meeting'));
+    final bool isActive = activeItem.toLowerCase() == title.toLowerCase() ||
+        (title.toLowerCase().contains('toolbox') && activeItem.toLowerCase().contains('toolbox'));
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),

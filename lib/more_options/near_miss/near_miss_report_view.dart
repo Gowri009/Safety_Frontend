@@ -349,9 +349,9 @@ class _NearMissReportViewState extends State<NearMissReportView> {
       final picker = ImagePicker();
       final picked = await picker.pickImage(
         source: source,
-        imageQuality: 85,
-        maxWidth: 1920,
-        maxHeight: 1920,
+        imageQuality: 70,
+        maxWidth: 1024,
+        maxHeight: 1024,
       );
 
       if (picked != null) {
@@ -401,9 +401,15 @@ class _NearMissReportViewState extends State<NearMissReportView> {
         final data = res['data'] as Map<String, dynamic>;
 
         final aiDescription = (data['description'] ?? '').toString().trim();
-        final aiCategory = (data['category'] ?? '').toString().trim();
+        var aiCategory = (data['category'] ?? '').toString().trim();
+        if (aiCategory.isEmpty || aiCategory.toUpperCase() == 'N/A' || aiCategory.toUpperCase() == 'NONE') {
+          aiCategory = 'Site Safety Hazard';
+        }
         final aiCauseType = (data['cause_type'] ?? '').toString().trim();
-        final aiImmediateCause = (data['immediate_cause'] ?? '').toString().trim();
+        var aiImmediateCause = (data['immediate_cause'] ?? '').toString().trim();
+        if (aiImmediateCause.isEmpty || aiImmediateCause.toUpperCase() == 'N/A' || aiImmediateCause.toUpperCase() == 'NONE') {
+          aiImmediateCause = 'Potential hazard identified during inspection';
+        }
         final aiSeverity = (data['severity'] ?? '').toString().trim();
         final aiSuggestedAction = (data['suggested_action'] ?? '').toString().trim();
 
@@ -412,17 +418,13 @@ class _NearMissReportViewState extends State<NearMissReportView> {
           if (aiDescription.isNotEmpty) {
             _descriptionController.text = aiDescription;
           }
-          if (aiCategory.isNotEmpty) {
-            _categoryController.text = aiCategory;
-          }
+          _categoryController.text = aiCategory;
           if (aiCauseType.toLowerCase().contains('act')) {
             _selectedCauseType = 'Unsafe Act';
           } else {
             _selectedCauseType = 'Unsafe Condition';
           }
-          if (aiImmediateCause.isNotEmpty) {
-            _causeController.text = aiImmediateCause;
-          }
+          _causeController.text = aiImmediateCause;
           final sevClean = aiSeverity.toLowerCase();
           if (sevClean.contains('high') || sevClean.contains('critical')) {
             _selectedSeverity = 'High';
@@ -452,6 +454,14 @@ class _NearMissReportViewState extends State<NearMissReportView> {
             ),
             backgroundColor: const Color(0xFF0F172A),
             behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else if (mounted) {
+        final err = res['error']?.toString() ?? 'Unable to complete AI analysis. Please retry.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(err, style: GoogleFonts.outfit()),
+            backgroundColor: const Color(0xFFEF4444),
           ),
         );
       }
@@ -603,9 +613,15 @@ class _NearMissReportViewState extends State<NearMissReportView> {
         final data = res['data'] as Map<String, dynamic>;
 
         final aiDescription = (data['description'] ?? '').toString();
-        final aiCategory = (data['category'] ?? '').toString();
+        var aiCategory = (data['category'] ?? '').toString().trim();
+        if (aiCategory.isEmpty || aiCategory.toUpperCase() == 'N/A' || aiCategory.toUpperCase() == 'NONE') {
+          aiCategory = 'Site Safety Hazard';
+        }
         final aiCauseType = (data['cause_type'] ?? '').toString();
-        final aiImmediateCause = (data['immediate_cause'] ?? '').toString();
+        var aiImmediateCause = (data['immediate_cause'] ?? '').toString().trim();
+        if (aiImmediateCause.isEmpty || aiImmediateCause.toUpperCase() == 'N/A' || aiImmediateCause.toUpperCase() == 'NONE') {
+          aiImmediateCause = 'Potential hazard identified during inspection';
+        }
         final aiSeverity = (data['severity'] ?? '').toString();
         final aiSuggestedAction = (data['suggested_action'] ?? '').toString();
 
@@ -614,9 +630,7 @@ class _NearMissReportViewState extends State<NearMissReportView> {
             _descriptionController.text = aiDescription;
           }
           // 1. Dynamic category directly filled from AI
-          if (aiCategory.isNotEmpty) {
-            _categoryController.text = aiCategory;
-          }
+          _categoryController.text = aiCategory;
 
           // 2. Cause Type directly from AI
           if (aiCauseType.toLowerCase().contains('act')) {
@@ -626,9 +640,7 @@ class _NearMissReportViewState extends State<NearMissReportView> {
           }
 
           // 3. Dynamic root cause directly from AI
-          if (aiImmediateCause.isNotEmpty) {
-            _causeController.text = aiImmediateCause;
-          }
+          _causeController.text = aiImmediateCause;
 
           // 4. Severity (Low, Medium, High only)
           final sevClean = aiSeverity.toLowerCase();
@@ -662,6 +674,14 @@ class _NearMissReportViewState extends State<NearMissReportView> {
             ),
             backgroundColor: const Color(0xFF0F172A),
             behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else if (mounted) {
+        final err = res['error']?.toString() ?? 'Unable to classify. Please enter more details.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(err, style: GoogleFonts.outfit()),
+            backgroundColor: const Color(0xFFEF4444),
           ),
         );
       }

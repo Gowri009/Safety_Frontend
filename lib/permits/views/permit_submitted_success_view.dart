@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../home/home_screen.dart';
 
 class PermitSubmittedSuccessView extends StatelessWidget {
   final Map<String, dynamic>? user;
@@ -228,8 +229,15 @@ class PermitSubmittedSuccessView extends StatelessWidget {
     if (onViewPermits != null) {
       onViewPermits!();
     } else {
-      // Pop back to root or parent permit list
-      Navigator.of(context).popUntil((route) => route.isFirst);
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => HomeScreen(
+            user: user,
+            initialIndex: 4,
+          ),
+        ),
+        (route) => false,
+      );
     }
   }
 
@@ -243,17 +251,26 @@ class PermitSubmittedSuccessView extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Top Row: Menu, iSafety, Role Badge
+              // Top Row: Back Button, iSafety, Role Badge
               Row(
                 children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () => _handleClose(context),
+                      borderRadius: BorderRadius.circular(18),
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.1),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Center(
+                          child: Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 16),
+                        ),
+                      ),
                     ),
-                    child: const Icon(Icons.menu, color: Colors.white, size: 20),
                   ),
                   const SizedBox(width: 12),
                   Text(

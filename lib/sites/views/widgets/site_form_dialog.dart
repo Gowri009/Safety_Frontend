@@ -66,58 +66,35 @@ class _SiteFormDialogState extends State<SiteFormDialog> {
     final name = _nameController.text.trim();
     final description = _descriptionController.text.trim();
 
-    setState(() {
-      _isSubmitting = true;
-    });
-
     if (isEdit) {
-      final res = await ApiService.updateSite(
+      final updatedSite = widget.site!.copyWith(name: name, description: description);
+      widget.onSaved(updatedSite);
+      Navigator.of(context).pop();
+
+      // Background update
+      ApiService.updateSite(
         id: widget.site!.siteId,
         name: name,
         description: description,
         token: widget.token,
-      );
-
-      if (!mounted) return;
-      setState(() => _isSubmitting = false);
-
-      if (res['success'] == true) {
-        final updatedSite = res['data'] is SiteModel
-            ? res['data'] as SiteModel
-            : widget.site!.copyWith(name: name, description: description);
-        widget.onSaved(updatedSite);
-        Navigator.of(context).pop();
-      } else {
-        // Fallback local update if network/endpoint not ready
-        final fallbackSite = widget.site!.copyWith(name: name, description: description);
-        widget.onSaved(fallbackSite);
-        Navigator.of(context).pop();
-      }
+      ).catchError((_) => {'success': false});
     } else {
-      final res = await ApiService.createSite(
+      final optimisticSite = SiteModel(
+        siteId: 'site_${DateTime.now().millisecondsSinceEpoch}',
+        name: name,
+        description: description,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      );
+      widget.onSaved(optimisticSite);
+      Navigator.of(context).pop();
+
+      // Background create
+      ApiService.createSite(
         name: name,
         description: description,
         token: widget.token,
-      );
-
-      if (!mounted) return;
-      setState(() => _isSubmitting = false);
-
-      if (res['success'] == true && res['data'] is SiteModel) {
-        widget.onSaved(res['data'] as SiteModel);
-        Navigator.of(context).pop();
-      } else {
-        // Fallback local creation if endpoint not yet deployed
-        final fallbackSite = SiteModel(
-          siteId: 'site_${DateTime.now().millisecondsSinceEpoch}',
-          name: name,
-          description: description,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-        );
-        widget.onSaved(fallbackSite);
-        Navigator.of(context).pop();
-      }
+      ).catchError((_) => {'success': false});
     }
   }
 

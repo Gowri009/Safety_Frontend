@@ -13,6 +13,13 @@ import '../shifts/models/work_shift_model.dart';
 import '../permits/models/permit_type_model.dart';
 
 class ApiService {
+<<<<<<< HEAD
+  static const List<String> candidateBaseUrls = [
+    'https://isafety-backend.onrender.com/api/v1',
+  ];
+
+  static String baseUrl = 'https://isafety-backend.onrender.com/api/v1';
+=======
   /// Servers tried when the current one fails. When API_BASE_URL is set in
   /// .env this becomes just that one server (see initFromEnv), so the app never
   /// silently switches to another backend running different code.
@@ -36,6 +43,7 @@ class ApiService {
   ];
 
   static String baseUrl = 'http://192.168.4.53:5000/api/v1';
+>>>>>>> 21c9cfa62df96e98242c6f62eb09a4e396b9c6d5
 
   static void initFromEnv() {
     try {
@@ -108,38 +116,26 @@ class ApiService {
   // Active session token from signin
   static String? currentToken;
 
-  // Fallback JWT Bearer token valid for 365 days
-  static const String defaultToken =
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJlY2EyZGMwMi01Y2Q0LTRkOWMtYmU1ZC00OTdjZDM0Y2QzYzkiLCJ1c2VybmFtZSI6IkRlZXBhTGFrc2htaSIsImVtYWlsIjoiYXJhdmludGhhc2hva2t1bWFyMDZAZ21haWwuY29tIiwicm9sZUlkIjoiYzhlZWMxZTAtYzJmZi00OGIzLTg0OWItZjRhODk5M2FjNTkzIiwicm9sZU5hbWUiOiJTdXBlcmFkbWluIiwiaWF0IjoxNzkzMTgwMDk5LCJleHAiOjE4MjQ3MTYwOTl9.EvkHaypQWWKsQiCkhIqyT6_7DoJIb7rXMPSpzkujdWk';
-
-  static bool _tokenInvalid = false;
-
-  static String get effectiveToken =>
-      (currentToken != null && currentToken!.isNotEmpty) ? currentToken! : defaultToken;
+  static String get effectiveToken => currentToken ?? '';
 
   static Map<String, String> getHeaders([String? token]) {
-    String t = defaultToken;
-    if (!_tokenInvalid && token != null && token.isNotEmpty) {
-      t = token;
-    } else if (currentToken != null && currentToken!.isNotEmpty) {
-      t = currentToken!;
-    }
-    return {
+    final t = (token != null && token.isNotEmpty)
+        ? token
+        : (currentToken != null && currentToken!.isNotEmpty ? currentToken! : '');
+    final headers = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      'Authorization': 'Bearer $t',
     };
+    if (t.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $t';
+    }
+    return headers;
   }
 
-  /// Internal HTTP wrappers with automatic token-expiration retry
+  /// Internal HTTP wrappers
   static Future<http.Response> _get(Uri uri, {String? token, Duration timeout = const Duration(seconds: 4)}) async {
     try {
       var response = await http.get(uri, headers: getHeaders(token)).timeout(timeout);
-      if (response.statusCode == 401) {
-        _tokenInvalid = true;
-        currentToken = defaultToken;
-        response = await http.get(uri, headers: getHeaders(defaultToken)).timeout(timeout);
-      }
       if (response.statusCode == 404 || response.body.contains('Cannot GET')) {
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
@@ -178,12 +174,16 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.post(uri, headers: getHeaders(token), body: payload).timeout(timeout);
+<<<<<<< HEAD
+      if (response.statusCode == 404 || response.body.contains('Cannot POST')) {
+=======
       if (response.statusCode == 401) {
         _tokenInvalid = true;
         currentToken = defaultToken;
         response = await http.post(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
       }
       if (response.statusCode == 404 || response.body.contains('Cannot POST') || response.body.trim().startsWith('<')) {
+>>>>>>> 21c9cfa62df96e98242c6f62eb09a4e396b9c6d5
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
             try {
@@ -221,11 +221,6 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.put(uri, headers: getHeaders(token), body: payload).timeout(timeout);
-      if (response.statusCode == 401) {
-        _tokenInvalid = true;
-        currentToken = defaultToken;
-        response = await http.put(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
-      }
       if (response.statusCode == 404 || response.body.contains('Cannot PUT')) {
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
@@ -264,11 +259,6 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.patch(uri, headers: getHeaders(token), body: payload).timeout(timeout);
-      if (response.statusCode == 401) {
-        _tokenInvalid = true;
-        currentToken = defaultToken;
-        response = await http.patch(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
-      }
       return response;
     } catch (_) {
       for (final candidate in candidateBaseUrls) {
@@ -291,11 +281,6 @@ class ApiService {
   static Future<http.Response> _delete(Uri uri, {String? token, Duration timeout = const Duration(seconds: 5)}) async {
     try {
       var response = await http.delete(uri, headers: getHeaders(token)).timeout(timeout);
-      if (response.statusCode == 401) {
-        _tokenInvalid = true;
-        currentToken = defaultToken;
-        response = await http.delete(uri, headers: getHeaders(defaultToken)).timeout(timeout);
-      }
       return response;
     } catch (_) {
       for (final candidate in candidateBaseUrls) {
@@ -649,13 +634,7 @@ class ApiService {
     permitsNotifier.value++;
     dataChangeNotifier.value++;
   }
-  static final List<String> _masterDocumentTypes = [
-    'NRIC / FIN Copy',
-    'Relevant Certification / Licence',
-    'CV / Resume',
-    'bizSAFE Certificate',
-    'Medical Fitness Certificate',
-  ];
+  static final List<String> _masterDocumentTypes = <String>[];
   static final Map<String, String> _docTypeNameToId = {};
 
   static List<String> get masterDocumentTypes {
@@ -682,32 +661,7 @@ class ApiService {
   // ----------------------------------------------------
   // WORK SHIFTS MANAGEMENT
   // ----------------------------------------------------
-  static final List<WorkShiftModel> _workShifts = [
-    const WorkShiftModel(
-      id: 'shift_morning',
-      name: 'Morning Shift',
-      startTime: '07:00',
-      endTime: '15:00',
-      type: 'Morning',
-      description: 'Standard early morning operations',
-    ),
-    const WorkShiftModel(
-      id: 'shift_afternoon',
-      name: 'Afternoon Shift',
-      startTime: '15:00',
-      endTime: '23:00',
-      type: 'Afternoon',
-      description: 'Afternoon and evening operations',
-    ),
-    const WorkShiftModel(
-      id: 'shift_night',
-      name: 'Night Shift',
-      startTime: '23:00',
-      endTime: '07:00',
-      type: 'Night',
-      description: 'Overnight work operations',
-    ),
-  ];
+  static final List<WorkShiftModel> _workShifts = <WorkShiftModel>[];
 
   static List<WorkShiftModel> get workShifts {
     _ensureDiskLoaded();
@@ -725,13 +679,11 @@ class ApiService {
               .whereType<Map>()
               .map((m) => WorkShiftModel.fromJson(Map<String, dynamic>.from(m)))
               .toList();
-          if (list.isNotEmpty) {
-            _workShifts.clear();
-            _workShifts.addAll(list);
-            _saveAssignmentsToDisk();
-            shiftsNotifier.value++;
-            dataChangeNotifier.value++;
-          }
+          _workShifts.clear();
+          _workShifts.addAll(list);
+          _saveAssignmentsToDisk();
+          shiftsNotifier.value++;
+          dataChangeNotifier.value++;
         }
       }
     } catch (e) {
@@ -871,136 +823,14 @@ class ApiService {
   // ----------------------------------------------------
   // PERMIT TYPES MASTER MANAGEMENT
   // ----------------------------------------------------
-  static final List<PermitTypeModel> _defaultPermitTypes = [
-    const PermitTypeModel(
-      id: 'pt_hot_work',
-      title: 'Hot Work',
-      subtitle: 'Welding · Cutting · Grinding · Thermal',
-      riskLevel: 'High',
-      iconKey: 'fire',
-      colorHex: '#EF4444',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_work_at_height',
-      title: 'Work at Height',
-      subtitle: 'Scaffold · Roof · Elevated Platform',
-      riskLevel: 'Very High',
-      iconKey: 'height',
-      colorHex: '#3B82F6',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_electrical_loto',
-      title: 'Electrical LOTO',
-      subtitle: 'HV Isolation · Switchboard · Panels',
-      riskLevel: 'Very High',
-      iconKey: 'electric',
-      colorHex: '#F59E0B',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_confined_space',
-      title: 'Confined Space',
-      subtitle: 'Tank · Vessel · Manhole · Chamber',
-      riskLevel: 'Very High',
-      iconKey: 'confined',
-      colorHex: '#8B5CF6',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_excavation',
-      title: 'Excavation & Earthwork',
-      subtitle: 'Trenching · Digging · Shoring · Drilling',
-      riskLevel: 'High',
-      iconKey: 'excavation',
-      colorHex: '#D97706',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_lifting_rigging',
-      title: 'Lifting & Rigging',
-      subtitle: 'Cranes · Hoists · Slings · Heavy Loads',
-      riskLevel: 'High',
-      iconKey: 'lifting',
-      colorHex: '#0284C7',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_chemical',
-      title: 'Chemical & Hazardous',
-      subtitle: 'Solvents · Acids · Toxic Gases · Hazmat',
-      riskLevel: 'Very High',
-      iconKey: 'chemical',
-      colorHex: '#DC2626',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_demolition',
-      title: 'Demolition & Dismantling',
-      subtitle: 'Jackhammers · Breaking · Teardown',
-      riskLevel: 'Very High',
-      iconKey: 'warning',
-      colorHex: '#7C3AED',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_painting',
-      title: 'Painting & Coating',
-      subtitle: 'Spray Painting · Blasting · Epoxy',
-      riskLevel: 'Medium',
-      iconKey: 'general',
-      colorHex: '#EC4899',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_plumbing',
-      title: 'Plumbing & Piping',
-      subtitle: 'Pipe Fitting · Pressure Test · Valves',
-      riskLevel: 'Medium',
-      iconKey: 'general',
-      colorHex: '#06B6D4',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_civil',
-      title: 'Civil & Construction',
-      subtitle: 'Concrete · Masonry · Formwork · Rebar',
-      riskLevel: 'Medium',
-      iconKey: 'general',
-      colorHex: '#10B981',
-      isSystem: false,
-      isActive: true,
-    ),
-    const PermitTypeModel(
-      id: 'pt_general_work',
-      title: 'General Work',
-      subtitle: 'Routine Maintenance · Inspection · Cleaning',
-      riskLevel: 'Low',
-      iconKey: 'general',
-      colorHex: '#64748B',
-      isSystem: false,
-      isActive: true,
-    ),
-  ];
-
-  static final List<PermitTypeModel> _permitTypes = List<PermitTypeModel>.from(_defaultPermitTypes);
+  static final List<PermitTypeModel> _permitTypes = <PermitTypeModel>[];
 
   static final ValueNotifier<int> permitTypesNotifier = ValueNotifier<int>(0);
 
   static List<PermitTypeModel> get permitTypes {
     _ensureDiskLoaded();
-    return List<PermitTypeModel>.from(_permitTypes);
+    final seen = <String>{};
+    return _permitTypes.where((p) => seen.add(p.title.trim().toLowerCase())).toList();
   }
 
   static Future<List<PermitTypeModel>> fetchPermitTypes({String? token}) async {
@@ -1188,11 +1018,6 @@ class ApiService {
                 .map((m) => PermitTypeModel.fromJson(Map<String, dynamic>.from(m)))
                 .toList();
             if (loadedTypes.isNotEmpty) {
-              for (final def in _defaultPermitTypes) {
-                if (!loadedTypes.any((t) => t.id == def.id || t.title.toLowerCase().trim() == def.title.toLowerCase().trim())) {
-                  loadedTypes.add(def);
-                }
-              }
               _permitTypes.clear();
               _permitTypes.addAll(loadedTypes);
             }
@@ -3271,11 +3096,9 @@ class ApiService {
               }
             }
           }
-          if (list.isNotEmpty) {
-            _masterDocumentTypes.clear();
-            _masterDocumentTypes.addAll(list);
-            _saveAssignmentsToDisk();
-          }
+          _masterDocumentTypes.clear();
+          _masterDocumentTypes.addAll(list);
+          _saveAssignmentsToDisk();
         }
       }
     } catch (_) {}
