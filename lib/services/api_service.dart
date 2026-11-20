@@ -31,7 +31,11 @@ class ApiService {
     'https://backend-rk17.onrender.com/api/v1',
   ];
 
+<<<<<<< HEAD
   static String baseUrl = 'https://isafety-backend.onrender.com/api/v1';
+=======
+  static String baseUrl = 'http://192.168.4.53:5000/api/v1';
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
 
   static void initFromEnv() {
     try {
@@ -96,6 +100,11 @@ class ApiService {
   static const String defaultToken =
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJlY2EyZGMwMi01Y2Q0LTRkOWMtYmU1ZC00OTdjZDM0Y2QzYzkiLCJ1c2VybmFtZSI6IkRlZXBhTGFrc2htaSIsImVtYWlsIjoiYXJhdmludGhhc2hva2t1bWFyMDZAZ21haWwuY29tIiwicm9sZUlkIjoiYzhlZWMxZTAtYzJmZi00OGIzLTg0OWItZjRhODk5M2FjNTkzIiwicm9sZU5hbWUiOiJTdXBlcmFkbWluIiwiaWF0IjoxNzkzMTgwMDk5LCJleHAiOjE4MjQ3MTYwOTl9.EvkHaypQWWKsQiCkhIqyT6_7DoJIb7rXMPSpzkujdWk';
 
+<<<<<<< HEAD
+=======
+  static bool _tokenInvalid = false;
+
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // Active session token from signin
   static String? currentToken;
 
@@ -158,6 +167,14 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.post(uri, headers: getHeaders(token), body: payload).timeout(timeout);
+<<<<<<< HEAD
+=======
+      if (response.statusCode == 401) {
+        _tokenInvalid = true;
+        currentToken = defaultToken;
+        response = await http.post(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
+      }
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
       if (response.statusCode == 404 || response.body.contains('Cannot POST') || response.body.trim().startsWith('<')) {
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
@@ -3283,7 +3300,11 @@ class ApiService {
     }
   }
 
+<<<<<<< HEAD
   // ==========================================
+=======
+
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // NEAR MISS REPORTING API (Live PostgreSQL)
   // ==========================================
 
@@ -3634,7 +3655,10 @@ class ApiService {
     return [];
   }
 
+<<<<<<< HEAD
   // ==========================================
+=======
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // TOOLBOX MEETINGS (TBM)
   // ==========================================
 
@@ -3908,4 +3932,8 @@ class ApiService {
       };
     }
   }
+<<<<<<< HEAD
+=======
+
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
 }
