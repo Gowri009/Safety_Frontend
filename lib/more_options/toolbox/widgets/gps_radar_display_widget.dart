@@ -109,28 +109,35 @@ class _GpsRadarDisplayWidgetState extends State<GpsRadarDisplayWidget>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 9,
-                    height: 9,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFEA580C), // Orange dot
-                      shape: BoxShape.circle,
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFEA580C), // Orange dot
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'GPS RADAR ACTIVE · ${widget.radiusMeters}m RADIUS',
-                    style: GoogleFonts.outfit(
-                      color: const Color(0xFFEA580C),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.6,
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'GPS RADAR ACTIVE · ${widget.radiusMeters}m RADIUS',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFFEA580C),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 6),
               widget.isLoading
                   ? const SizedBox(
                       width: 14,

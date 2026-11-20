@@ -4831,10 +4831,15 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Worker Acknowledgement Tracking',
-                    style: GoogleFonts.outfit(fontSize: 16, fontWeight: FontWeight.w800),
+                  Expanded(
+                    child: Text(
+                      'Worker Acknowledgement Tracking',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.outfit(fontSize: 15.5, fontWeight: FontWeight.w800),
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   InkWell(
                     onTap: () => _loadExistingMeeting(meetingId: _savedMeetingId),
                     child: Container(
@@ -6324,18 +6329,18 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       actionLabel = 'Confirm (${_confirmedInviteWorkers.length} Selected) →';
       actionIcon = Icons.check_circle_outline_rounded;
     } else if (_currentTabIndex == 2) {
-      actionLabel = 'Proceed to Acknowledgement (Ack) →';
+      actionLabel = 'Proceed to Acknowledgement →';
       actionIcon = Icons.thumb_up_alt_rounded;
     } else if (_currentTabIndex == 3) {
-      actionLabel = 'Proceed to Briefing (Brief) →';
+      actionLabel = 'Proceed to Briefing →';
       actionIcon = Icons.campaign_rounded;
     } else if (_currentTabIndex == 4) {
-      actionLabel = 'Proceed to Attendance (Att.) →';
+      actionLabel = 'Proceed to Attendance →';
       actionIcon = Icons.fact_check_rounded;
     } else if (_currentTabIndex == 5) {
       actionLabel = hasUnmarkedAttendance
-          ? 'Mark Attendance to Proceed (Sign) →'
-          : 'Proceed to Signatures (Sign) →';
+          ? 'Mark Attendance to Proceed →'
+          : 'Proceed to Signatures →';
       actionIcon = Icons.draw_rounded;
     } else {
       actionLabel = 'Complete Meeting →';
@@ -6426,6 +6431,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                   )
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
                         actionIcon,
@@ -6433,12 +6439,16 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                         size: 20,
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        actionLabel,
-                        style: GoogleFonts.outfit(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.2,
+                      Flexible(
+                        child: Text(
+                          actionLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.outfit(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.2,
+                          ),
                         ),
                       ),
                     ],
