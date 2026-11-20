@@ -1,8 +1,9 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../services/api_service.dart';
 import '../../users/models/user_model.dart';
-import '../../home/home_screen.dart';
+import '../../more_options/toolbox/worker/signature_pad.dart';
 import 'permit_submitted_success_view.dart';
 
 class PermitSummaryView extends StatefulWidget {
@@ -72,9 +73,10 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
   bool _declarationBriefed = false;
   bool _declarationApproved = false;
 
-  // Digital Signature
+  // Digital / Manual Signature
   bool _isDigitallySigned = false;
   DateTime? _signedAt;
+  String? _signatureDataUrl;
 
   bool _isSubmitting = false;
 
@@ -217,11 +219,17 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
 
       final permitPayload = {
         'work_type': _effectiveWorkType,
-        'project_name': widget.projectName ?? 'Marina Bay Integrated Tower',
+        'project_name': (widget.projectName != null && widget.projectName!.trim().isNotEmpty)
+            ? widget.projectName!.trim()
+            : '',
         'project_id': widget.projectId,
-        'site_name': widget.siteName ?? widget.workLocation ?? 'Jurong West Site 4',
+        'site_name': (widget.siteName != null && widget.siteName!.trim().isNotEmpty)
+            ? widget.siteName!.trim()
+            : '',
         'site_id': widget.siteId,
-        'location': widget.workLocation ?? widget.siteName ?? 'Building 4B – Level 3',
+        'location': (widget.workLocation != null && widget.workLocation!.trim().isNotEmpty)
+            ? widget.workLocation!.trim()
+            : (widget.siteName ?? ''),
         'shift': widget.shift ?? 'Morning (07:00 – 15:00)',
         'description': widget.workDescription ?? '$_effectiveWorkType operations',
         'risk_level': widget.riskLevel ?? 'high',
@@ -242,6 +250,7 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
           'signed_by': _submitterName,
           'signed_at': (_signedAt ?? DateTime.now()).toIso8601String(),
           'digital_verified': true,
+          'signature_data_url': _signatureDataUrl,
         },
         'status': 'PENDING_SUPERVISOR_CHECK',
       };
@@ -253,7 +262,7 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
           ? res['permit_number'].toString()
           : (res != null && res['id'] != null)
               ? 'PTW-${res['id'].toString().substring(0, 4).toUpperCase()}'
-              : 'PTW-8865';
+              : 'PTW-${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}';
 
       widget.onPermitSubmitted?.call();
 
@@ -267,18 +276,6 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
               user: widget.user,
               permitNumber: generatedNumber,
               supervisorName: _selectedSupervisor,
-              onViewPermits: () {
-                // Navigate directly to HomeScreen on Tab 4 (Permits) with full bottom nav & drawer working
-                Navigator.of(context).pushAndRemoveUntil(
-                  MaterialPageRoute(
-                    builder: (_) => HomeScreen(
-                      user: widget.user,
-                      initialIndex: 4,
-                    ),
-                  ),
-                  (route) => false,
-                );
-              },
             ),
           ),
         );
@@ -297,133 +294,203 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
   }
 
   void _showSignatureDialog() {
+    final sigPadController = SignaturePadController();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.all(24),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Digital Signature',
-                  style: GoogleFonts.outfit(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF0F172A),
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.of(ctx).pop(),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Apply your official digital authorization signature to finalize this permit submission.',
-              style: GoogleFonts.outfit(
-                fontSize: 13,
-                color: const Color(0xFF64748B),
-              ),
-            ),
-            const SizedBox(height: 20),
-
-            // Simulated Sign Pad
-            Container(
-              width: double.infinity,
-              height: 140,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFFCBD5E1), style: BorderStyle.solid),
-              ),
-              child: Stack(
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) => Container(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Header Row: Icon + Title + Clear + Close
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Center(
-                    child: Text(
-                      _submitterName,
-                      style: GoogleFonts.caveat(
-                        fontSize: 48,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(0xFF1E3A8A),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.draw_rounded, color: Color(0xFF2563EB), size: 20),
                       ),
-                    ),
-                  ),
-                  Positioned(
-                    bottom: 12,
-                    left: 16,
-                    child: Text(
-                      'Applicant: $_submitterName · $_submitterCode',
-                      style: GoogleFonts.outfit(
-                        fontSize: 11,
-                        color: const Color(0xFF94A3B8),
-                        fontWeight: FontWeight.w600,
+                      const SizedBox(width: 10),
+                      Text(
+                        'Applicant Signature',
+                        style: GoogleFonts.outfit(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFF0F172A),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                  Positioned(
-                    bottom: 12,
-                    right: 16,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.verified, size: 14, color: Color(0xFF10B981)),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Encrypted Biometric Auth',
+                  Row(
+                    children: [
+                      TextButton.icon(
+                        onPressed: () {
+                          sigPadController.clear();
+                          setModalState(() {});
+                        },
+                        icon: const Icon(Icons.refresh_rounded, size: 16, color: Color(0xFFEF4444)),
+                        label: Text(
+                          'Clear',
                           style: GoogleFonts.outfit(
-                            fontSize: 11,
-                            color: const Color(0xFF10B981),
-                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFFEF4444),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Color(0xFF64748B)),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ),
-
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF0F172A),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
+              const SizedBox(height: 6),
+              Text(
+                'Please sign manually below using your finger or stylus to authenticate this permit submission.',
+                style: GoogleFonts.outfit(
+                  fontSize: 13,
+                  color: const Color(0xFF64748B),
+                  height: 1.4,
                 ),
-                onPressed: () {
-                  setState(() {
-                    _isDigitallySigned = true;
-                    _signedAt = DateTime.now();
-                  });
-                  Navigator.of(ctx).pop();
-                },
-                child: Text(
-                  'Confirm & Apply Signature',
-                  style: GoogleFonts.outfit(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
+              ),
+              const SizedBox(height: 16),
+
+              // Interactive Manual Signature Pad
+              Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFCBD5E1), width: 1.5),
+                  color: Colors.white,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.04),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Stack(
+                    children: [
+                      SignaturePad(
+                        controller: sigPadController,
+                        height: 180,
+                      ),
+                      // Baseline guideline
+                      Positioned(
+                        bottom: 36,
+                        left: 20,
+                        right: 20,
+                        child: Container(
+                          height: 1,
+                          color: const Color(0xFFE2E8F0),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 12,
+                        left: 16,
+                        child: Text(
+                          'Applicant: $_submitterName · $_submitterCode',
+                          style: GoogleFonts.outfit(
+                            fontSize: 11,
+                            color: const Color(0xFF94A3B8),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 12,
+                        right: 16,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.touch_app_outlined, size: 13, color: Color(0xFF94A3B8)),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Sign with finger / stylus',
+                              style: GoogleFonts.outfit(
+                                fontSize: 11,
+                                color: const Color(0xFF94A3B8),
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
-          ],
+
+              const SizedBox(height: 20),
+
+              // Confirm Button
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F172A),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: () async {
+                    if (sigPadController.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Please draw your signature before confirming.',
+                            style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
+                          ),
+                          backgroundColor: const Color(0xFFDC2626),
+                          duration: const Duration(seconds: 2),
+                        ),
+                      );
+                      return;
+                    }
+
+                    final dataUrl = await sigPadController.toPngDataUrl();
+                    if (!mounted) return;
+                    setState(() {
+                      _isDigitallySigned = true;
+                      _signatureDataUrl = dataUrl;
+                      _signedAt = DateTime.now();
+                    });
+                    if (ctx.mounted) {
+                      Navigator.of(ctx).pop();
+                    }
+                  },
+                  child: Text(
+                    'Confirm & Apply Signature',
+                    style: GoogleFonts.outfit(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+          ),
         ),
       ),
     );
@@ -683,11 +750,11 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
       ),
       child: Column(
         children: [
-          _buildDetailRow('Project', widget.projectName ?? 'Marina Bay Integrated Tower'),
+          _buildDetailRow('Project', (widget.projectName != null && widget.projectName!.trim().isNotEmpty) ? widget.projectName!.trim() : 'N/A'),
           _buildDivider(),
-          _buildDetailRow('Site', widget.siteName ?? 'Jurong West Site 4'),
+          _buildDetailRow('Site', (widget.siteName != null && widget.siteName!.trim().isNotEmpty) ? widget.siteName!.trim() : 'N/A'),
           _buildDivider(),
-          _buildDetailRow('Location', widget.workLocation ?? 'Building 4B – Level 3'),
+          _buildDetailRow('Location', (widget.workLocation != null && widget.workLocation!.trim().isNotEmpty) ? widget.workLocation!.trim() : (widget.siteName ?? 'Designated Work Area')),
           _buildDivider(),
           _buildDetailRow('Work type', _effectiveWorkType),
           _buildDivider(),
@@ -713,7 +780,9 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    widget.siteName ?? widget.workLocation ?? 'Jurong West Site 4',
+                    (widget.siteName != null && widget.siteName!.trim().isNotEmpty)
+                        ? widget.siteName!.trim()
+                        : ((widget.workLocation != null && widget.workLocation!.trim().isNotEmpty) ? widget.workLocation!.trim() : 'Designated Work Area'),
                     style: GoogleFonts.outfit(
                       color: const Color(0xFF1D4ED8),
                       fontSize: 13,
@@ -1320,43 +1389,73 @@ class _PermitSummaryViewState extends State<PermitSummaryView> {
           borderRadius: BorderRadius.circular(14),
           child: Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: const Color(0xFFFFFBEB),
+              color: _isDigitallySigned ? const Color(0xFFF0FDF4) : const Color(0xFFFFFBEB),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: const Color(0xFFF59E0B),
+                color: _isDigitallySigned ? const Color(0xFF10B981) : const Color(0xFFF59E0B),
                 width: 1.5,
               ),
             ),
             child: _isDigitallySigned
-                ? Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                ? Column(
                     children: [
-                      const Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Digitally Signed by $_submitterName · Verified',
-                          style: GoogleFonts.outfit(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: const Color(0xFF166534),
+                      if (_signatureDataUrl != null && _signatureDataUrl!.contains(',')) ...[
+                        Container(
+                          height: 70,
+                          alignment: Alignment.center,
+                          child: Image.memory(
+                            base64Decode(_signatureDataUrl!.split(',').last),
+                            fit: BoxFit.contain,
                           ),
-                          textAlign: TextAlign.center,
                         ),
+                        const SizedBox(height: 8),
+                      ],
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 18),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              'Signed by $_submitterName · Verified',
+                              style: GoogleFonts.outfit(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF166534),
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '(Re-sign)',
+                            style: GoogleFonts.outfit(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF059669),
+                              decoration: TextDecoration.underline,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   )
-                : Center(
-                    child: Text(
-                      'Tap to apply digital signature',
-                      style: GoogleFonts.outfit(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(0xFF92400E),
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.draw_rounded, color: Color(0xFFD97706), size: 22),
+                      const SizedBox(width: 10),
+                      Text(
+                        'Tap here to draw manual signature',
+                        style: GoogleFonts.outfit(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF92400E),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
           ),
         ),

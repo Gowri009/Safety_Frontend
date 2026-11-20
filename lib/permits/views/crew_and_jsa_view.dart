@@ -45,7 +45,7 @@ class JsaItemModel {
     return JsaItemModel(
       id: map['id']?.toString() ?? 'jsa_$index',
       title: map['title']?.toString() ?? map['text']?.toString() ?? 'JSA Safety Requirement',
-      aiReason: map['ai_reason']?.toString() ?? 'AI-required: safety standard verification',
+      aiReason: map['ai_reason']?.toString() ?? 'Safety standard verification requirement',
       confirmed: false, // Default unticked as requested by user
     );
   }
@@ -496,8 +496,8 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                     const SizedBox(height: 2),
                     Text(
                       _effectiveWorkType.isNotEmpty
-                          ? 'AI Recommended · $_effectiveWorkType Permit'
-                          : 'AI Recommended Permit',
+                          ? '$_effectiveWorkType Permit'
+                          : 'Work Permit',
                       style: GoogleFonts.outfit(
                         color: const Color(0xFF94A3B8),
                         fontSize: 12,
@@ -553,7 +553,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'AI auto-selected $assignedCount crew member${assignedCount == 1 ? '' : 's'}',
+                  'Auto-selected $assignedCount crew member${assignedCount == 1 ? '' : 's'}',
                   style: GoogleFonts.outfit(
                     color: Colors.white,
                     fontSize: 14,
@@ -606,9 +606,445 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
   }
 
   // ---------------------------------------------------------------------------
-  // 2. CREW SELECTION SECTION (Matching Image 2)
+  // 2. CREW SELECTION SECTION (Option A: Selected Crew + Modal Sheet)
   // ---------------------------------------------------------------------------
+  void _showCrewSelectionSheet() {
+    String searchQuery = '';
+    int selectedCategoryIndex = 0; // 0 = All, 1 = Internal, 2 = Subcon
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) {
+          final internalCount = _realUsers
+              .where((u) => u.isInternal || u.company.toLowerCase() == 'internal')
+              .length;
+          final subconCount = _realUsers
+              .where((u) => !u.isInternal && u.company.toLowerCase() != 'internal')
+              .length;
+
+          final filteredUsers = _realUsers.where((u) {
+            // Category filter
+            if (selectedCategoryIndex == 1) {
+              final isInternal = u.isInternal || u.company.toLowerCase() == 'internal';
+              if (!isInternal) return false;
+            } else if (selectedCategoryIndex == 2) {
+              final isSubcon = !u.isInternal && u.company.toLowerCase() != 'internal';
+              if (!isSubcon) return false;
+            }
+
+            // Search query filter
+            if (searchQuery.trim().isEmpty) return true;
+            final q = searchQuery.toLowerCase().trim();
+            final name = u.name.toLowerCase();
+            final role = u.role.toLowerCase();
+            final company = u.company.toLowerCase();
+            return name.contains(q) || role.contains(q) || company.contains(q);
+          }).toList();
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.84,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: Column(
+                  children: [
+                    // Header Row
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF3C7),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Icon(Icons.groups_rounded, color: Color(0xFFD97706), size: 20),
+                            ),
+                            const SizedBox(width: 10),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Assign Crew Members',
+                                  style: GoogleFonts.outfit(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                    color: const Color(0xFF0F172A),
+                                  ),
+                                ),
+                                Text(
+                                  '${_assignedUserIds.length} of ${_realUsers.length} workers assigned',
+                                  style: GoogleFonts.outfit(
+                                    fontSize: 12,
+                                    color: const Color(0xFF64748B),
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, color: Color(0xFF64748B)),
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Search Bar
+                    Container(
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.search, size: 18, color: Color(0xFF94A3B8)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              decoration: InputDecoration(
+                                hintText: 'Search workers by name, role or trade...',
+                                hintStyle: GoogleFonts.outfit(fontSize: 13, color: const Color(0xFF94A3B8)),
+                                border: InputBorder.none,
+                                isDense: true,
+                              ),
+                              onChanged: (val) {
+                                setModalState(() => searchQuery = val);
+                              },
+                            ),
+                          ),
+                          if (searchQuery.isNotEmpty)
+                            GestureDetector(
+                              onTap: () => setModalState(() => searchQuery = ''),
+                              child: const Icon(Icons.clear, size: 16, color: Color(0xFF94A3B8)),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    // Top Filter Tabs: All | Internal | Subcon
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildFilterTab(
+                            label: 'All (${_realUsers.length})',
+                            isSelected: selectedCategoryIndex == 0,
+                            onTap: () => setModalState(() => selectedCategoryIndex = 0),
+                          ),
+                          const SizedBox(width: 8),
+                          _buildFilterTab(
+                            label: 'Internal ($internalCount)',
+                            isSelected: selectedCategoryIndex == 1,
+                            onTap: () => setModalState(() => selectedCategoryIndex = 1),
+                          ),
+                          const SizedBox(width: 8),
+                          _buildFilterTab(
+                            label: 'Subcon ($subconCount)',
+                            isSelected: selectedCategoryIndex == 2,
+                            onTap: () => setModalState(() => selectedCategoryIndex = 2),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Scrollable List of All Filtered Workers
+                    Expanded(
+                      child: filteredUsers.isEmpty
+                          ? Center(
+                              child: Text(
+                                'No matching workers found in this filter',
+                                style: GoogleFonts.outfit(color: const Color(0xFF64748B), fontSize: 13),
+                              ),
+                            )
+                          : ListView.separated(
+                              itemCount: filteredUsers.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 8),
+                              itemBuilder: (context, idx) {
+                                final user = filteredUsers[idx];
+                                final isAssigned = _assignedUserIds.contains(user.id);
+                                final matchScore = _getAiMatchScore(user);
+                                final isInternal = user.isInternal || user.company.toLowerCase() == 'internal';
+
+                                final cleanName = user.name.trim();
+                                final String initials;
+                                if (cleanName.contains(' ')) {
+                                  initials = cleanName
+                                      .split(RegExp(r'\s+'))
+                                      .where((p) => p.isNotEmpty)
+                                      .take(2)
+                                      .map((p) => p[0])
+                                      .join()
+                                      .toUpperCase();
+                                } else if (cleanName.length >= 2) {
+                                  initials = cleanName.substring(0, 2).toUpperCase();
+                                } else if (cleanName.isNotEmpty) {
+                                  initials = cleanName.toUpperCase();
+                                } else {
+                                  initials = 'US';
+                                }
+
+                                Color progressColor;
+                                if (matchScore >= 85) {
+                                  progressColor = const Color(0xFF059669);
+                                } else if (matchScore >= 65) {
+                                  progressColor = const Color(0xFFD97706);
+                                } else {
+                                  progressColor = const Color(0xFFEF4444);
+                                }
+
+                                return Container(
+                                  decoration: BoxDecoration(
+                                    color: isAssigned ? const Color(0xFFFFFBEB) : Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isAssigned ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
+                                      width: isAssigned ? 1.5 : 1.0,
+                                    ),
+                                  ),
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: () {
+                                        setState(() {
+                                          if (isAssigned) {
+                                            _assignedUserIds.remove(user.id);
+                                          } else {
+                                            _assignedUserIds.add(user.id);
+                                          }
+                                        });
+                                        setModalState(() {});
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                        child: Row(
+                                          children: [
+                                            // Initials Avatar
+                                            Container(
+                                              width: 38,
+                                              height: 38,
+                                              decoration: BoxDecoration(
+                                                color: isAssigned ? const Color(0xFFF59E0B) : const Color(0xFFF1F5F9),
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: Center(
+                                                child: Text(
+                                                  initials,
+                                                  style: GoogleFonts.outfit(
+                                                    color: isAssigned ? Colors.white : const Color(0xFF0F172A),
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w800,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+
+                                            // Name, Role & Score
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    user.name,
+                                                    style: GoogleFonts.outfit(
+                                                      color: const Color(0xFF0F172A),
+                                                      fontSize: 13.5,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          user.role == 'User' ? (user.company.isNotEmpty ? user.company : 'Specialist Worker') : user.role,
+                                                          style: GoogleFonts.outfit(
+                                                            color: const Color(0xFF64748B),
+                                                            fontSize: 11.5,
+                                                          ),
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                                        decoration: BoxDecoration(
+                                                          color: isInternal ? const Color(0xFFECFDF5) : const Color(0xFFFFFBEB),
+                                                          borderRadius: BorderRadius.circular(6),
+                                                          border: Border.all(
+                                                            color: isInternal ? const Color(0xFFA7F3D0) : const Color(0xFFFDE68A),
+                                                          ),
+                                                        ),
+                                                        child: Text(
+                                                          isInternal ? 'Internal' : 'Subcon',
+                                                          style: GoogleFonts.outfit(
+                                                            fontSize: 9.5,
+                                                            fontWeight: FontWeight.w700,
+                                                            color: isInternal ? const Color(0xFF059669) : const Color(0xFFD97706),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                                        decoration: BoxDecoration(
+                                                          color: const Color(0xFFEFF6FF),
+                                                          borderRadius: BorderRadius.circular(6),
+                                                        ),
+                                                        child: Text(
+                                                          '${((_userCertDataMap[user.id]?['certificates'] as List?)?.length ?? 0)} Certs',
+                                                          style: GoogleFonts.outfit(
+                                                            color: const Color(0xFF1D4ED8),
+                                                            fontSize: 9.5,
+                                                            fontWeight: FontWeight.w700,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: ClipRRect(
+                                                          borderRadius: BorderRadius.circular(2),
+                                                          child: LinearProgressIndicator(
+                                                            value: matchScore / 100.0,
+                                                            backgroundColor: const Color(0xFFE2E8F0),
+                                                            valueColor: AlwaysStoppedAnimation<Color>(progressColor),
+                                                            minHeight: 4,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      Text(
+                                                        '$matchScore%',
+                                                        style: GoogleFonts.outfit(
+                                                          color: progressColor,
+                                                          fontSize: 10.5,
+                                                          fontWeight: FontWeight.w800,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+
+                                            // Circular Checkbox
+                                            Container(
+                                              width: 22,
+                                              height: 22,
+                                              decoration: BoxDecoration(
+                                                color: isAssigned ? const Color(0xFFF59E0B) : Colors.white,
+                                                shape: BoxShape.circle,
+                                                border: Border.all(
+                                                  color: isAssigned ? const Color(0xFFF59E0B) : const Color(0xFFCBD5E1),
+                                                  width: 1.5,
+                                                ),
+                                              ),
+                                              child: isAssigned
+                                                  ? const Center(
+                                                      child: Icon(Icons.check, size: 14, color: Colors.white),
+                                                    )
+                                                  : null,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    // Done Button
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0F172A),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: Text(
+                          'Done (${_assignedUserIds.length} Assigned)',
+                          style: GoogleFonts.outfit(fontSize: 15, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildFilterTab({
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isSelected ? const Color(0xFF0F172A) : const Color(0xFFE2E8F0),
+          ),
+        ),
+        child: Text(
+          label,
+          style: GoogleFonts.outfit(
+            color: isSelected ? Colors.white : const Color(0xFF475569),
+            fontSize: 12,
+            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCrewSelectionSection() {
+    final assignedUsers = _realUsers.where((u) => _assignedUserIds.contains(u.id)).toList();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -616,23 +1052,58 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'CREW SELECTION',
-              style: GoogleFonts.outfit(
-                color: const Color(0xFF64748B),
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.8,
-              ),
+            Row(
+              children: [
+                Text(
+                  'CREW SELECTION',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF64748B),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFDE68A)),
+                  ),
+                  child: Text(
+                    '${_assignedUserIds.length} Assigned',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFFD97706),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            Text(
-              '${_assignedUserIds.length} assigned',
-              style: GoogleFonts.outfit(
-                color: const Color(0xFFD97706),
-                fontSize: 11.5,
-                fontWeight: FontWeight.w800,
+            if (assignedUsers.isNotEmpty)
+              InkWell(
+                onTap: _showCrewSelectionSheet,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.edit_outlined, size: 14, color: Color(0xFF2563EB)),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Edit Crew',
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF2563EB),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ),
           ],
         ),
         const SizedBox(height: 10),
@@ -643,37 +1114,114 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
             alignment: Alignment.center,
             child: const CircularProgressIndicator(color: Color(0xFFF59E0B), strokeWidth: 2.5),
           )
-        else if (_realUsers.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
-            ),
-            child: Center(
-              child: Text(
-                'No active users found in company directory',
-                style: GoogleFonts.outfit(color: const Color(0xFF64748B), fontSize: 13),
+        else ...[
+          // Prominent Button to Assign / Manage Crew
+          InkWell(
+            onTap: _showCrewSelectionSheet,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(14),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.group_add_rounded, color: Color(0xFFF59E0B), size: 18),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _assignedUserIds.isEmpty
+                              ? 'Assign Crew Members'
+                              : 'Manage Assigned Crew (${_assignedUserIds.length})',
+                          style: GoogleFonts.outfit(
+                            color: Colors.white,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Tap to browse, search & select qualified workers',
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF94A3B8),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white70, size: 14),
+                ],
               ),
             ),
-          )
-        else
-          Column(
-            children: _realUsers.map((user) {
-              final isAssigned = _assignedUserIds.contains(user.id);
-              final score = _getAiMatchScore(user);
-              return _buildUserCard(user: user, isAssigned: isAssigned, matchScore: score);
-            }).toList(),
           ),
+          const SizedBox(height: 10),
+
+          // Display ONLY the Assigned Users
+          if (assignedUsers.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Column(
+                children: [
+                  const Icon(Icons.person_outline_rounded, color: Color(0xFF94A3B8), size: 28),
+                  const SizedBox(height: 8),
+                  Text(
+                    'No crew members assigned yet',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF0F172A),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'Tap the button above to assign at least 1 qualified worker.',
+                    style: GoogleFonts.outfit(color: const Color(0xFF64748B), fontSize: 12),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            )
+          else
+            Column(
+              children: assignedUsers.map((user) {
+                final score = _getAiMatchScore(user);
+                return _buildAssignedUserCard(user: user, matchScore: score);
+              }).toList(),
+            ),
+        ],
       ],
     );
   }
 
-  Widget _buildUserCard({
+  Widget _buildAssignedUserCard({
     required UserModel user,
-    required bool isAssigned,
     required int matchScore,
   }) {
     final cleanName = user.name.trim();
@@ -696,34 +1244,21 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
 
     Color progressColor;
     if (matchScore >= 85) {
-      progressColor = const Color(0xFF059669); // Green
+      progressColor = const Color(0xFF059669);
     } else if (matchScore >= 65) {
-      progressColor = const Color(0xFFD97706); // Orange
+      progressColor = const Color(0xFFD97706);
     } else {
-      progressColor = const Color(0xFFEF4444); // Red
+      progressColor = const Color(0xFFEF4444);
     }
-
-    Color avatarBg;
-    if (matchScore >= 95) {
-      avatarBg = const Color(0xFFF59E0B);
-    } else if (matchScore >= 85) {
-      avatarBg = const Color(0xFFEA580C);
-    } else if (matchScore >= 65) {
-      avatarBg = const Color(0xFFFEF3C7);
-    } else {
-      avatarBg = const Color(0xFFFEE2E2);
-    }
-
-    final avatarTextColor = matchScore >= 85 ? Colors.white : const Color(0xFF0F172A);
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isAssigned ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
-          width: isAssigned ? 1.5 : 1.0,
+          color: const Color(0xFFF59E0B),
+          width: 1.5,
         ),
         boxShadow: [
           BoxShadow(
@@ -733,202 +1268,178 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
           ),
         ],
       ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            setState(() {
-              if (isAssigned) {
-                _assignedUserIds.remove(user.id);
-              } else {
-                _assignedUserIds.add(user.id);
-              }
-            });
-          },
-          borderRadius: BorderRadius.circular(14),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                // Initials Avatar
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: avatarBg,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Center(
-                    child: Text(
-                      initials,
-                      style: GoogleFonts.outfit(
-                        color: avatarTextColor,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            // Initials Avatar
+            Container(
+              width: 42,
+              height: 42,
+              decoration: const BoxDecoration(
+                color: Color(0xFFF59E0B),
+                shape: BoxShape.circle,
+              ),
+              child: Center(
+                child: Text(
+                  initials,
+                  style: GoogleFonts.outfit(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                const SizedBox(width: 12),
+              ),
+            ),
+            const SizedBox(width: 12),
 
-                // Name, Role & AI Match Score Bar
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            // Name, Role & Match Score
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    user.name,
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF0F172A),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
                     children: [
-                      Text(
-                        user.name,
-                        style: GoogleFonts.outfit(
-                          color: const Color(0xFF0F172A),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
+                      Expanded(
+                        child: Text(
+                          user.role == 'User' ? (user.company.isNotEmpty ? user.company : 'Specialist Worker') : user.role,
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF64748B),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 2),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              user.role == 'User' ? (user.company.isNotEmpty ? user.company : 'Specialist Worker') : user.role,
-                              style: GoogleFonts.outfit(
-                                color: const Color(0xFF64748B),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          UserCertificatesBottomSheet.show(
+                            context,
+                            userId: user.id,
+                            userName: user.name,
+                            userRole: user.role,
+                            token: widget.user?['token']?.toString(),
+                            onCertificatesUpdated: () => _fetchRealUsers(),
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEFF6FF),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFFBFDBFE)),
                           ),
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              UserCertificatesBottomSheet.show(
-                                context,
-                                userId: user.id,
-                                userName: user.name,
-                                userRole: user.role,
-                                token: widget.user?['token']?.toString(),
-                                onCertificatesUpdated: () => _fetchRealUsers(),
-                              );
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFEFF6FF),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: const Color(0xFFBFDBFE)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(Icons.workspace_premium_outlined, size: 11, color: Color(0xFF2563EB)),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    '${((_userCertDataMap[user.id]?['certificates'] as List?)?.length ?? 0)} Certs',
-                                    style: GoogleFonts.outfit(
-                                      color: const Color(0xFF1D4ED8),
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-
-                      // AI Match Score Row with Progress bar
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'AI Match Score',
-                            style: GoogleFonts.outfit(
-                              color: const Color(0xFF64748B),
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Expanded(
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(3),
-                                  child: LinearProgressIndicator(
-                                    value: matchScore / 100.0,
-                                    backgroundColor: const Color(0xFFE2E8F0),
-                                    valueColor: AlwaysStoppedAnimation<Color>(progressColor),
-                                    minHeight: 5,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
+                              const Icon(Icons.workspace_premium_outlined, size: 11, color: Color(0xFF2563EB)),
+                              const SizedBox(width: 3),
                               Text(
-                                '$matchScore%',
+                                '${((_userCertDataMap[user.id]?['certificates'] as List?)?.length ?? 0)} Certs',
                                 style: GoogleFonts.outfit(
-                                  color: progressColor,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFF1D4ED8),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ],
                           ),
-                          if (_userCertDataMap[user.id]?['ai_reasons'] is List &&
-                              (_userCertDataMap[user.id]!['ai_reasons'] as List).isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Icon(Icons.auto_awesome, size: 10, color: Color(0xFF8B5CF6)),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    (_userCertDataMap[user.id]!['ai_reasons'] as List).first.toString(),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.outfit(
-                                      color: const Color(0xFF64748B),
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+
+                  // Match Score Row with Progress bar
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Match Score',
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF64748B),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(3),
+                              child: LinearProgressIndicator(
+                                value: matchScore / 100.0,
+                                backgroundColor: const Color(0xFFE2E8F0),
+                                valueColor: AlwaysStoppedAnimation<Color>(progressColor),
+                                minHeight: 5,
+                              ),
                             ),
-                          ],
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '$matchScore%',
+                            style: GoogleFonts.outfit(
+                              color: progressColor,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ],
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 12),
-
-                // Right Checkbox (Down arrow removed per user request)
-                Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    color: isAssigned ? const Color(0xFFF59E0B) : Colors.white,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: isAssigned ? const Color(0xFFF59E0B) : const Color(0xFFCBD5E1),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: isAssigned
-                      ? const Center(
-                          child: Icon(Icons.check, size: 14, color: Colors.white),
-                        )
-                      : null,
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+            const SizedBox(width: 10),
+
+            // Remove Button
+            InkWell(
+              onTap: () {
+                setState(() {
+                  _assignedUserIds.remove(user.id);
+                });
+              },
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEE2E2),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFFECACA)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.close_rounded, size: 13, color: Color(0xFFDC2626)),
+                    const SizedBox(width: 3),
+                    Text(
+                      'Remove',
+                      style: GoogleFonts.outfit(
+                        color: const Color(0xFFDC2626),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -962,7 +1473,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                 border: Border.all(color: const Color(0xFFFDE68A)),
               ),
               child: Text(
-                'AI Pre-Selected',
+                'Pre-Selected',
                 style: GoogleFonts.outfit(
                   color: const Color(0xFFD97706),
                   fontSize: 10.5,
@@ -1105,7 +1616,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
       children: [
         // Section Header
         Text(
-          'AI-GENERATED JSA CHECKLIST',
+          'JSA SAFETY CHECKLIST',
           style: GoogleFonts.outfit(
             color: const Color(0xFF64748B),
             fontSize: 11,
@@ -1141,7 +1652,7 @@ class _CrewAndJsaViewState extends State<CrewAndJsaView> {
                       height: 1.4,
                     ),
                     children: [
-                      const TextSpan(text: 'JSA items were generated by AI based on '),
+                      const TextSpan(text: 'JSA safety requirements based on '),
                       TextSpan(
                         text: _effectiveWorkType.isNotEmpty ? _effectiveWorkType : 'Permit',
                         style: const TextStyle(fontWeight: FontWeight.w800),

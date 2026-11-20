@@ -89,6 +89,7 @@ class _SitePermitsViewState extends State<SitePermitsView> {
     _permits = ApiService.getSitePermits(
       projectName: widget.project.name,
       siteName: widget.site.name,
+      siteId: widget.site.siteId,
     );
 
     _loadPermits();
@@ -124,14 +125,19 @@ class _SitePermitsViewState extends State<SitePermitsView> {
         final sId = (p['site_id'] ?? '').toString().trim();
         final sName = (p['site_name'] ?? p['site'] ?? '').toString().toLowerCase().trim();
 
-        // 1. Exact site ID match
+        // 1. Strict site ID match if both IDs present
         if (curSiteId.isNotEmpty && sId.isNotEmpty) {
           return sId == curSiteId;
         }
 
-        // 2. Exact or partial site name match
+        // 2. If permit belongs to another site ID, reject!
+        if (curSiteId.isNotEmpty && sId.isNotEmpty && sId != curSiteId) {
+          return false;
+        }
+
+        // 3. Exact site name match
         if (curSiteName.isNotEmpty && sName.isNotEmpty) {
-          return sName == curSiteName || sName.contains(curSiteName) || curSiteName.contains(sName);
+          return sName == curSiteName;
         }
 
         return false;

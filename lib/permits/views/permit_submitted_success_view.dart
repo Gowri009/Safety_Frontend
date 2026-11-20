@@ -31,7 +31,7 @@ class PermitSubmittedSuccessView extends StatelessWidget {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        _handleClose(context);
+        _navigateToTab(context, 4);
       },
       child: Scaffold(
         backgroundColor: const Color(0xFFF1F5F9),
@@ -202,7 +202,7 @@ class PermitSubmittedSuccessView extends StatelessWidget {
                             borderRadius: BorderRadius.circular(14),
                           ),
                         ),
-                        onPressed: () => _handleClose(context),
+                        onPressed: () => _navigateToTab(context, 4),
                         child: Text(
                           'View My Permits',
                           style: GoogleFonts.outfit(
@@ -225,20 +225,28 @@ class PermitSubmittedSuccessView extends StatelessWidget {
     );
   }
 
-  void _handleClose(BuildContext context) {
-    if (onViewPermits != null) {
-      onViewPermits!();
-    } else {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(
-          builder: (_) => HomeScreen(
-            user: user,
-            initialIndex: 4,
-          ),
-        ),
-        (route) => false,
-      );
+  void _navigateToTab(BuildContext context, int tabIndex) {
+    if (tabIndex == 4 && onViewPermits != null) {
+      try {
+        onViewPermits!();
+        return;
+      } catch (_) {
+        // Fall back cleanly to direct navigation if external callback fails
+      }
     }
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => HomeScreen(
+          user: user,
+          initialIndex: tabIndex,
+        ),
+      ),
+      (route) => false,
+    );
+  }
+
+  void _handleClose(BuildContext context) {
+    _navigateToTab(context, 4);
   }
 
   Widget _buildTopHeader(BuildContext context) {
@@ -389,11 +397,11 @@ class PermitSubmittedSuccessView extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
-            _buildNavItem(icon: Icons.home_outlined, label: 'Home', isActive: false, onTap: () => _handleClose(context)),
-            _buildNavItem(icon: Icons.domain_outlined, label: 'Projects', isActive: false, onTap: () => _handleClose(context)),
-            _buildNavItem(icon: Icons.person_outline, label: 'Users', isActive: false, onTap: () => _handleClose(context)),
-            _buildNavItem(icon: Icons.groups_outlined, label: 'Subcons', isActive: false, onTap: () => _handleClose(context)),
-            _buildNavItem(icon: Icons.grid_view_rounded, label: 'More', isActive: true, onTap: () => _handleClose(context)),
+            _buildNavItem(icon: Icons.home_outlined, label: 'Home', isActive: false, onTap: () => _navigateToTab(context, 0)),
+            _buildNavItem(icon: Icons.domain_outlined, label: 'Projects', isActive: false, onTap: () => _navigateToTab(context, 1)),
+            _buildNavItem(icon: Icons.person_outline, label: 'Users', isActive: false, onTap: () => _navigateToTab(context, 2)),
+            _buildNavItem(icon: Icons.groups_outlined, label: 'Subcons', isActive: false, onTap: () => _navigateToTab(context, 5)),
+            _buildNavItem(icon: Icons.grid_view_rounded, label: 'More', isActive: false, onTap: () => _navigateToTab(context, 6)),
           ],
         ),
       ),

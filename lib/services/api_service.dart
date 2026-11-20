@@ -17,8 +17,8 @@ class ApiService {
   /// .env this becomes just that one server (see initFromEnv), so the app never
   /// silently switches to another backend running different code.
   static List<String> candidateBaseUrls = [
-    'http://192.168.4.53:5000/api/v1',
     'https://isafety-backend.onrender.com/api/v1',
+    'http://192.168.4.53:5000/api/v1',
     'http://10.28.107.88:5000/api/v1',
     'http://10.28.107.38:5000/api/v1',
     'http://10.28.107.189:5000/api/v1',
@@ -31,7 +31,11 @@ class ApiService {
     'https://backend-rk17.onrender.com/api/v1',
   ];
 
+<<<<<<< HEAD
+  static String baseUrl = 'https://isafety-backend.onrender.com/api/v1';
+=======
   static String baseUrl = 'http://192.168.4.53:5000/api/v1';
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
 
   static void initFromEnv() {
     try {
@@ -96,12 +100,16 @@ class ApiService {
   static const String defaultToken =
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJlY2EyZGMwMi01Y2Q0LTRkOWMtYmU1ZC00OTdjZDM0Y2QzYzkiLCJ1c2VybmFtZSI6IkRlZXBhTGFrc2htaSIsImVtYWlsIjoiYXJhdmludGhhc2hva2t1bWFyMDZAZ21haWwuY29tIiwicm9sZUlkIjoiYzhlZWMxZTAtYzJmZi00OGIzLTg0OWItZjRhODk5M2FjNTkzIiwicm9sZU5hbWUiOiJTdXBlcmFkbWluIiwiaWF0IjoxNzkzMTgwMDk5LCJleHAiOjE4MjQ3MTYwOTl9.EvkHaypQWWKsQiCkhIqyT6_7DoJIb7rXMPSpzkujdWk';
 
+<<<<<<< HEAD
+=======
   static bool _tokenInvalid = false;
 
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // Active session token from signin
   static String? currentToken;
 
-  static String get effectiveToken => currentToken ?? '';
+  static String get effectiveToken =>
+      (currentToken != null && currentToken!.isNotEmpty) ? currentToken! : defaultToken;
 
   static Map<String, String> getHeaders([String? token]) {
     final t = (token != null && token.isNotEmpty)
@@ -159,11 +167,14 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.post(uri, headers: getHeaders(token), body: payload).timeout(timeout);
+<<<<<<< HEAD
+=======
       if (response.statusCode == 401) {
         _tokenInvalid = true;
         currentToken = defaultToken;
         response = await http.post(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
       }
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
       if (response.statusCode == 404 || response.body.contains('Cannot POST') || response.body.trim().startsWith('<')) {
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
@@ -474,12 +485,17 @@ class ApiService {
         if (sites.isNotEmpty && siteName.isNotEmpty) {
           try {
             final match = sites.firstWhere(
-              (s) => s.name.toLowerCase().trim() == siteName ||
-                     s.name.toLowerCase().contains(siteName) ||
-                     siteName.contains(s.name.toLowerCase()),
+              (s) => s.name.toLowerCase().trim() == siteName,
             );
             resolvedSiteId = match.siteId;
-          } catch (_) {}
+          } catch (_) {
+            try {
+              final match = sites.firstWhere(
+                (s) => s.name.toLowerCase().contains(siteName) || siteName.contains(s.name.toLowerCase()),
+              );
+              resolvedSiteId = match.siteId;
+            } catch (_) {}
+          }
         }
       }
 
@@ -500,8 +516,24 @@ class ApiService {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic> && decoded['data'] is Map) {
           final created = Map<String, dynamic>.from(decoded['data']);
-          addIssuedPermit(created);
-          return created;
+          final merged = {
+            ...permitData,
+            ...created,
+            'site_name': (created['site_name'] != null && created['site_name'].toString().trim().isNotEmpty)
+                ? created['site_name'].toString().trim()
+                : permitData['site_name'],
+            'project_name': (created['project_name'] != null && created['project_name'].toString().trim().isNotEmpty)
+                ? created['project_name'].toString().trim()
+                : permitData['project_name'],
+            'site_id': (created['site_id'] != null && created['site_id'].toString().trim().isNotEmpty)
+                ? created['site_id'].toString().trim()
+                : (resolvedSiteId ?? permitData['site_id']),
+            'project_id': (created['project_id'] != null && created['project_id'].toString().trim().isNotEmpty)
+                ? created['project_id'].toString().trim()
+                : permitData['project_id'],
+          };
+          addIssuedPermit(merged);
+          return merged;
         }
       } else {
         debugPrint('createPermit failed (${res.statusCode}): ${res.body}');
@@ -577,10 +609,27 @@ class ApiService {
         final pId = (p['permit_id'] ?? p['id'] ?? p['permit_number'] ?? '').toString();
         return pId == rId;
       });
+      final existing = idx != -1 ? _issuedPermits[idx] : <String, dynamic>{};
+      final merged = {
+        ...existing,
+        ...r,
+        'site_name': (r['site_name'] != null && r['site_name'].toString().trim().isNotEmpty)
+            ? r['site_name'].toString().trim()
+            : existing['site_name'],
+        'project_name': (r['project_name'] != null && r['project_name'].toString().trim().isNotEmpty)
+            ? r['project_name'].toString().trim()
+            : existing['project_name'],
+        'site_id': (r['site_id'] != null && r['site_id'].toString().trim().isNotEmpty)
+            ? r['site_id'].toString().trim()
+            : existing['site_id'],
+        'project_id': (r['project_id'] != null && r['project_id'].toString().trim().isNotEmpty)
+            ? r['project_id'].toString().trim()
+            : existing['project_id'],
+      };
       if (idx != -1) {
-        _issuedPermits[idx] = r;
+        _issuedPermits[idx] = merged;
       } else {
-        _issuedPermits.add(r);
+        _issuedPermits.add(merged);
         changed = true;
       }
     }
@@ -772,29 +821,26 @@ class ApiService {
 
     return _issuedPermits.where((p) {
       final pProjName = (p['project_name'] ?? p['project'] ?? '').toString().toLowerCase().trim();
-      if (pLower.isNotEmpty && pProjName.isNotEmpty && pProjName != pLower && !pProjName.contains(pLower) && !pLower.contains(pProjName)) {
+      if (pLower.isNotEmpty && pProjName.isNotEmpty && pProjName != pLower) {
         return false;
       }
 
       final pSiteId = (p['site_id'] ?? '').toString().trim();
       final pSiteName = (p['site_name'] ?? p['site'] ?? '').toString().toLowerCase().trim();
 
-      // 1. If site ID is provided and matches
+      // 1. If target site ID is given and permit has a site ID, strictly check ID equality
       if (targetSiteId.isNotEmpty && pSiteId.isNotEmpty) {
         return pSiteId == targetSiteId;
       }
 
-      // 2. If site name matches
-      if (sLower.isNotEmpty && pSiteName.isNotEmpty) {
-        return pSiteName == sLower || pSiteName.contains(sLower) || sLower.contains(pSiteName);
+      // 2. If target site ID is provided and permit has a different site ID, reject!
+      if (targetSiteId.isNotEmpty && pSiteId.isNotEmpty && pSiteId != targetSiteId) {
+        return false;
       }
 
-      // If permit has no explicit site info, match if project matches and location mentions site
-      if (pSiteId.isEmpty && pSiteName.isEmpty) {
-        final loc = (p['location'] ?? '').toString().toLowerCase().trim();
-        if (sLower.isNotEmpty && loc.isNotEmpty && (loc.contains(sLower) || sLower.contains(loc))) {
-          return true;
-        }
+      // 3. Exact site name match
+      if (sLower.isNotEmpty && pSiteName.isNotEmpty) {
+        return pSiteName == sLower;
       }
 
       return false;
@@ -835,7 +881,7 @@ class ApiService {
         }
       }
     } catch (e) {
-      debugPrint('fetchPermitTypes error: $e');
+      debugPrint('fetchPermitType s error: $e');
     }
     return permitTypes;
   }
@@ -3254,7 +3300,11 @@ class ApiService {
     }
   }
 
+<<<<<<< HEAD
+  // ==========================================
+=======
 
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // NEAR MISS REPORTING API (Live PostgreSQL)
   // ==========================================
 
@@ -3605,6 +3655,10 @@ class ApiService {
     return [];
   }
 
+<<<<<<< HEAD
+  // ==========================================
+=======
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // TOOLBOX MEETINGS (TBM)
   // ==========================================
 
@@ -3878,5 +3932,8 @@ class ApiService {
       };
     }
   }
+<<<<<<< HEAD
+=======
 
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
 }

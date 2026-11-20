@@ -61,12 +61,14 @@ class CompanyAdminDrawer extends StatelessWidget {
         'Sub Contractor',
         'Users (Own Company & Sub Contractor)',
         'Roles & Permissions',
+        'User Certificates',
         'Letter of Appointment (LOA)',
         'Document Types',
         'Work Shift',
         'Permits',
         'Permit Types',
         'Toolbox Meeting',
+        'Report Near Miss',
         'My Profile',
       ];
     }
@@ -74,6 +76,7 @@ class CompanyAdminDrawer extends StatelessWidget {
     return const [
       'My Profile',
       'Toolbox Meeting',
+      'Report Near Miss',
     ];
   }
 
@@ -211,8 +214,15 @@ class CompanyAdminDrawer extends StatelessWidget {
   }
 
   Widget _buildMenuItem(BuildContext context, String title) {
+<<<<<<< HEAD
+    final String active = activeItem.trim().toLowerCase();
+    final String target = title.trim().toLowerCase();
+    final bool isActive = active == target ||
+        (target == 'toolbox meeting' && (active == 'toolbox meetings' || active == 'toolbox meeting'));
+=======
     final bool isActive = activeItem.toLowerCase() == title.toLowerCase() ||
         (title.toLowerCase().contains('toolbox') && activeItem.toLowerCase().contains('toolbox'));
+>>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),

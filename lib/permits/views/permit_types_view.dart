@@ -88,6 +88,8 @@ class _PermitTypesViewState extends State<PermitTypesView> {
   int _riskScore = 72;
   String _riskLevel = 'high';
   List<String> _ppeList = [];
+  final Set<String> _selectedPpe = {};
+  final TextEditingController _addPpeController = TextEditingController();
   List<_HazardModel> _allHazards = [];
   List<dynamic>? _dynamicEquipment;
   List<dynamic>? _dynamicJsaItems;
@@ -128,6 +130,7 @@ class _PermitTypesViewState extends State<PermitTypesView> {
     RealtimeLocationService.instance.currentLocationNotifier.removeListener(_onRealtimeLocationUpdated);
     RealtimeLocationService.instance.isFetchingNotifier.removeListener(_onRealtimeLocationUpdated);
     _locationController.dispose();
+    _addPpeController.dispose();
     super.dispose();
   }
 
@@ -218,6 +221,7 @@ class _PermitTypesViewState extends State<PermitTypesView> {
       final ppe = (data['ppe'] as List).map((e) => e.toString()).toList();
       if (ppe.isNotEmpty) {
         _ppeList = ppe;
+        _selectedPpe.addAll(ppe);
       }
     }
     if (data['equipment'] is List) {
@@ -529,7 +533,7 @@ class _PermitTypesViewState extends State<PermitTypesView> {
           endTime: _endTime,
           hazards: hazardsList,
           initialEquipment: _dynamicEquipment,
-          initialPpe: _ppeList,
+          initialPpe: _selectedPpe.isNotEmpty ? _selectedPpe.toList() : _ppeList,
           initialJsaItems: _dynamicJsaItems,
         ),
       ),
@@ -1567,9 +1571,26 @@ class _PermitTypesViewState extends State<PermitTypesView> {
 
 
   // ----------------------------------------------------
-  // 7. AI-REQUIRED PPE CARD
+  // 7. REQUIRED PPE CARD (Direct Tap to Select + Inline Add)
   // ----------------------------------------------------
+  void _handleAddCustomPpe(String val) {
+    final trimmed = val.trim();
+    if (trimmed.isEmpty) return;
+    setState(() {
+      if (!_ppeList.contains(trimmed)) {
+        _ppeList.add(trimmed);
+      }
+      _selectedPpe.add(trimmed);
+      _addPpeController.clear();
+    });
+  }
+
   Widget _buildPpeCard() {
+    // If _selectedPpe is empty initially, auto-select all current PPE items
+    if (_selectedPpe.isEmpty && _ppeList.isNotEmpty) {
+      _selectedPpe.addAll(_ppeList);
+    }
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -1588,43 +1609,156 @@ class _PermitTypesViewState extends State<PermitTypesView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Header Row with Title + Count Badge
           Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Icon(Icons.shield_outlined, color: Color(0xFF3B82F6), size: 18),
-              const SizedBox(width: 8),
+              Row(
+                children: [
+                  const Icon(Icons.shield_outlined, color: Color(0xFF2563EB), size: 18),
+                  const SizedBox(width: 8),
+                  Text(
+                    'REQUIRED PPE',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF64748B),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFBFDBFE)),
+                    ),
+                    child: Text(
+                      '${_selectedPpe.length} Selected',
+                      style: GoogleFonts.outfit(
+                        color: const Color(0xFF1D4ED8),
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
               Text(
-                'AI-REQUIRED PPE',
+                'Tap to select/unselect',
                 style: GoogleFonts.outfit(
-                  color: const Color(0xFF64748B),
+                  color: const Color(0xFF94A3B8),
                   fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _ppeList.map((ppe) {
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEFF6FF),
+
+          // Chips Wrap with direct tap-to-select
+          if (_ppeList.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No PPE items yet. Use the input box below to add required PPE.',
+                style: GoogleFonts.outfit(color: const Color(0xFF94A3B8), fontSize: 12),
+              ),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _ppeList.map((ppe) {
+                final isSelected = _selectedPpe.contains(ppe);
+                return InkWell(
+                  onTap: () {
+                    setState(() {
+                      if (isSelected) {
+                        _selectedPpe.remove(ppe);
+                      } else {
+                        _selectedPpe.add(ppe);
+                      }
+                    });
+                  },
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0xFFBFDBFE), width: 1),
-                ),
-                child: Text(
-                  ppe,
-                  style: GoogleFonts.outfit(
-                    color: const Color(0xFF1D4ED8),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: isSelected ? const Color(0xFFEFF6FF) : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: isSelected ? const Color(0xFF2563EB) : const Color(0xFFCBD5E1),
+                        width: isSelected ? 1.5 : 1.0,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isSelected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                          size: 15,
+                          color: isSelected ? const Color(0xFF2563EB) : const Color(0xFF94A3B8),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          ppe,
+                          style: GoogleFonts.outfit(
+                            color: isSelected ? const Color(0xFF1D4ED8) : const Color(0xFF64748B),
+                            fontSize: 12.5,
+                            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+
+          const SizedBox(height: 14),
+
+          // Simple Input Box to add new PPE item directly
+          Container(
+            height: 42,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            padding: const EdgeInsets.only(left: 10, right: 4),
+            child: Row(
+              children: [
+                const Icon(Icons.add_moderator_outlined, size: 18, color: Color(0xFF64748B)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _addPpeController,
+                    decoration: InputDecoration(
+                      hintText: 'Type PPE name & add...',
+                      hintStyle: GoogleFonts.outfit(fontSize: 12.5, color: const Color(0xFF94A3B8)),
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                    onSubmitted: (val) => _handleAddCustomPpe(val),
                   ),
                 ),
-              );
-            }).toList(),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F172A),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    minimumSize: const Size(0, 32),
+                  ),
+                  onPressed: () => _handleAddCustomPpe(_addPpeController.text),
+                  child: Text('Add', style: GoogleFonts.outfit(fontWeight: FontWeight.w700, fontSize: 12)),
+                ),
+              ],
+            ),
           ),
         ],
       ),
