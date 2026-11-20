@@ -246,12 +246,14 @@ class _PermitViewState extends State<PermitView> {
   Widget build(BuildContext context) {
     return Scaffold(
       key: _scaffoldKey,
-      drawer: CompanyAdminDrawer(
-        user: widget.user,
-        activeItem: 'Permits',
-        onItemSelected: widget.onItemSelected,
-        onLogout: () => _showLogoutDialog(context),
-      ),
+      drawer: widget.onMenuPressed != null
+          ? null
+          : CompanyAdminDrawer(
+              user: widget.user,
+              activeItem: 'Permits',
+              onItemSelected: widget.onItemSelected,
+              onLogout: () => _showLogoutDialog(context),
+            ),
       backgroundColor: const Color(0xFFF8FAFC),
       body: Column(
         children: [
