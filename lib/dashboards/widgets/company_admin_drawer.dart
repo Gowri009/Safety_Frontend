@@ -162,7 +162,6 @@ class CompanyAdminDrawer extends StatelessWidget {
                 _buildSectionHeader(context, 'MAIN MENU'),
                 const SizedBox(height: 6),
                 ..._menuItems.map((item) => _buildMenuItem(context, item)),
->>>>>>> c1053125174f3c5f2c71b799245be0aa0e721bf5
                 _buildSignOutItem(context),
 
                 const SizedBox(height: 24),

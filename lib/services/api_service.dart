@@ -13,13 +13,6 @@ import '../shifts/models/work_shift_model.dart';
 import '../permits/models/permit_type_model.dart';
 
 class ApiService {
-<<<<<<< HEAD
-  static const List<String> candidateBaseUrls = [
-    'https://isafety-backend.onrender.com/api/v1',
-  ];
-
-  static String baseUrl = 'https://isafety-backend.onrender.com/api/v1';
-=======
   /// Servers tried when the current one fails. When API_BASE_URL is set in
   /// .env this becomes just that one server (see initFromEnv), so the app never
   /// silently switches to another backend running different code.
@@ -32,18 +25,13 @@ class ApiService {
     'http://192.168.4.45:5000/api/v1',
     'http://192.168.4.37:5000/api/v1',
     'http://127.0.0.1:5000/api/v1',
-<<<<<<< HEAD
-    'http://10.0.2.2:5000/api/v1',
-=======
     'http://192.168.24.151:5000/api/v1',
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
     'http://localhost:5000/api/v1',
     'http://10.0.2.2:5000/api/v1',
     'https://backend-rk17.onrender.com/api/v1',
   ];
 
   static String baseUrl = 'http://192.168.4.53:5000/api/v1';
->>>>>>> 21c9cfa62df96e98242c6f62eb09a4e396b9c6d5
 
   static void initFromEnv() {
     try {
@@ -67,11 +55,8 @@ class ApiService {
   static final ValueNotifier<int> sitesNotifier = ValueNotifier<int>(0);
   static final ValueNotifier<int> loaNotifier = ValueNotifier<int>(0);
   static final ValueNotifier<int> shiftsNotifier = ValueNotifier<int>(0);
-<<<<<<< HEAD
   static final ValueNotifier<int> toolboxNotifier = ValueNotifier<int>(0);
-=======
   static final ValueNotifier<int> nearMissNotifier = ValueNotifier<int>(0);
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
 
   // Backward compatibility alias
   static ValueNotifier<int> get usersUpdatedNotifier => usersNotifier;
@@ -84,11 +69,8 @@ class ApiService {
     bool sites = false,
     bool loa = false,
     bool shifts = false,
-<<<<<<< HEAD
     bool toolbox = false,
-=======
     bool nearMiss = false,
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
   }) {
     // Invalidate cached stats so dashboard always re-fetches live counts from DB
     _cachedStats = null;
@@ -105,13 +87,16 @@ class ApiService {
     if (sites) sitesNotifier.value++;
     if (loa) loaNotifier.value++;
     if (shifts) shiftsNotifier.value++;
-<<<<<<< HEAD
     if (toolbox) toolboxNotifier.value++;
-=======
     if (nearMiss) nearMissNotifier.value++;
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
     dataChangeNotifier.value++;
   }
+
+  // Fallback JWT Bearer token valid for 365 days
+  static const String defaultToken =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJlY2EyZGMwMi01Y2Q0LTRkOWMtYmU1ZC00OTdjZDM0Y2QzYzkiLCJ1c2VybmFtZSI6IkRlZXBhTGFrc2htaSIsImVtYWlsIjoiYXJhdmludGhhc2hva2t1bWFyMDZAZ21haWwuY29tIiwicm9sZUlkIjoiYzhlZWMxZTAtYzJmZi00OGIzLTg0OWItZjRhODk5M2FjNTkzIiwicm9sZU5hbWUiOiJTdXBlcmFkbWluIiwiaWF0IjoxNzkzMTgwMDk5LCJleHAiOjE4MjQ3MTYwOTl9.EvkHaypQWWKsQiCkhIqyT6_7DoJIb7rXMPSpzkujdWk';
+
+  static bool _tokenInvalid = false;
 
   // Active session token from signin
   static String? currentToken;
@@ -174,16 +159,12 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.post(uri, headers: getHeaders(token), body: payload).timeout(timeout);
-<<<<<<< HEAD
-      if (response.statusCode == 404 || response.body.contains('Cannot POST')) {
-=======
       if (response.statusCode == 401) {
         _tokenInvalid = true;
         currentToken = defaultToken;
         response = await http.post(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
       }
       if (response.statusCode == 404 || response.body.contains('Cannot POST') || response.body.trim().startsWith('<')) {
->>>>>>> 21c9cfa62df96e98242c6f62eb09a4e396b9c6d5
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
             try {
@@ -3273,17 +3254,7 @@ class ApiService {
     }
   }
 
-  // ==========================================
-<<<<<<< HEAD
-  // TOOLBOX MEETINGS (TBM)
-  // ==========================================
 
-  /// GET /api/v1/toolbox-meetings/radar-workers
-  static Future<List<Map<String, dynamic>>> fetchRadarWorkers({
-    double? latitude,
-    double? longitude,
-    double? radius,
-=======
   // NEAR MISS REPORTING API (Live PostgreSQL)
   // ==========================================
 
@@ -3497,47 +3468,21 @@ class ApiService {
   /// GET /api/v1/certificates/master
   static Future<List<Map<String, dynamic>>> fetchMasterCertificates({
     String? category,
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
     String? token,
   }) async {
     try {
       final queryParams = <String, String>{};
-<<<<<<< HEAD
-      if (latitude != null) queryParams['latitude'] = latitude.toString();
-      if (longitude != null) queryParams['longitude'] = longitude.toString();
-      if (radius != null) queryParams['radius'] = radius.toString();
-
-      final uri = Uri.parse('$baseUrl/toolbox-meetings/radar-workers')
-          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
-      final response = await _get(uri, token: token);
-=======
       if (category != null && category.isNotEmpty) {
         queryParams['category'] = category;
       }
       final uri = Uri.parse('$baseUrl/certificates/master').replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
       final response = await _get(uri, token: token, timeout: const Duration(seconds: 8));
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         if (decoded['data'] is List) {
           return List<Map<String, dynamic>>.from(decoded['data']);
         }
       }
-<<<<<<< HEAD
-    } catch (e) {
-      debugPrint('[ApiService] fetchRadarWorkers error: $e');
-    }
-    return [];
-  }
-
-  /// GET /api/v1/toolbox-meetings
-  static Future<List<Map<String, dynamic>>> fetchToolboxMeetings({
-    String? search,
-    String? status,
-    String? date,
-    String? projectId,
-    String? siteId,
-=======
     } catch (_) {}
     return [];
   }
@@ -3639,12 +3584,69 @@ class ApiService {
   /// GET /api/v1/certificates/users-with-certificates?workType=...
   static Future<List<Map<String, dynamic>>> fetchUsersWithCertificates({
     String? workType,
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
     String? token,
   }) async {
     try {
       final queryParams = <String, String>{};
-<<<<<<< HEAD
+      if (workType != null && workType.isNotEmpty) {
+        queryParams['workType'] = workType;
+      }
+      final uri = Uri.parse('$baseUrl/certificates/users-with-certificates').replace(
+        queryParameters: queryParams.isNotEmpty ? queryParams : null,
+      );
+      final response = await _get(uri, token: token, timeout: const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['data'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['data']);
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  // TOOLBOX MEETINGS (TBM)
+  // ==========================================
+
+  /// GET /api/v1/toolbox-meetings/radar-workers
+  static Future<List<Map<String, dynamic>>> fetchRadarWorkers({
+    double? latitude,
+    double? longitude,
+    double? radius,
+    String? token,
+  }) async {
+    try {
+      final queryParams = <String, String>{};
+      if (latitude != null) queryParams['latitude'] = latitude.toString();
+      if (longitude != null) queryParams['longitude'] = longitude.toString();
+      if (radius != null) queryParams['radius'] = radius.toString();
+
+      final uri = Uri.parse('$baseUrl/toolbox-meetings/radar-workers')
+          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final response = await _get(uri, token: token);
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['data'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchRadarWorkers error: $e');
+    }
+    return [];
+  }
+
+  /// GET /api/v1/toolbox-meetings
+  static Future<List<Map<String, dynamic>>> fetchToolboxMeetings({
+    String? search,
+    String? status,
+    String? date,
+    String? projectId,
+    String? siteId,
+    String? token,
+  }) async {
+    try {
+      final queryParams = <String, String>{};
       if (search != null && search.trim().isNotEmpty) queryParams['search'] = search.trim();
       if (status != null && status.trim().isNotEmpty) queryParams['status'] = status.trim();
       if (date != null && date.trim().isNotEmpty) queryParams['date'] = date.trim();
@@ -3876,22 +3878,5 @@ class ApiService {
       };
     }
   }
-=======
-      if (workType != null && workType.isNotEmpty) {
-        queryParams['workType'] = workType;
-      }
-      final uri = Uri.parse('$baseUrl/certificates/users-with-certificates').replace(
-        queryParameters: queryParams.isNotEmpty ? queryParams : null,
-      );
-      final response = await _get(uri, token: token, timeout: const Duration(seconds: 10));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-        if (decoded['data'] is List) {
-          return List<Map<String, dynamic>>.from(decoded['data']);
-        }
-      }
-    } catch (_) {}
-    return [];
-  }
->>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
+
 }
