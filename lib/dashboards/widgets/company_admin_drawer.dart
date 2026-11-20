@@ -29,6 +29,54 @@ class CompanyAdminDrawer extends StatelessWidget {
     return 'User';
   }
 
+  bool get _isSuperAdmin {
+    if (user == null) return false;
+    final signinRole = (user!['signinRole'] ?? user!['signin_role_name'] ?? '').toString().trim().toLowerCase();
+    final role = (user!['role'] ?? user!['roleName'] ?? '').toString().trim().toLowerCase();
+    return signinRole.contains('superadmin') ||
+        signinRole == 'admin' ||
+        role.contains('superadmin') ||
+        role.contains('company admin');
+  }
+
+  String get _roleSubtitle {
+    if (_isSuperAdmin) return 'full access';
+    final role = user?['roleName'] ?? user?['role'] ?? user?['signinRole'];
+    if (role != null && role.toString().trim().isNotEmpty) {
+      return role.toString().trim();
+    }
+    return 'Worker';
+  }
+
+  /// Dynamically computes the accessible menu items based on role / backend permissions
+  List<String> get _menuItems {
+    if (user != null && user!['menus'] is List && (user!['menus'] as List).isNotEmpty) {
+      return (user!['menus'] as List).map((e) => e.toString()).toList();
+    }
+    if (_isSuperAdmin) {
+      return const [
+        'Dashboard',
+        'Project',
+        'Site / Location',
+        'Sub Contractor',
+        'Users (Own Company & Sub Contractor)',
+        'Roles & Permissions',
+        'Letter of Appointment (LOA)',
+        'Document Types',
+        'Work Shift',
+        'Permits',
+        'Permit Types',
+        'Toolbox Meeting',
+        'My Profile',
+      ];
+    }
+    // Normal User / Worker Role: Only My Profile and Toolbox Meeting (Sign out is rendered below)
+    return const [
+      'My Profile',
+      'Toolbox Meeting',
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.of(context).size.width;
@@ -70,7 +118,7 @@ class CompanyAdminDrawer extends StatelessWidget {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '$_username · full access',
+                        '$_username · $_roleSubtitle',
                         style: GoogleFonts.outfit(
                           color: const Color(0xFF94A3B8),
                           fontSize: 12,
@@ -113,6 +161,9 @@ class CompanyAdminDrawer extends StatelessWidget {
               children: [
                 _buildSectionHeader(context, 'MAIN MENU'),
                 const SizedBox(height: 6),
+<<<<<<< HEAD
+                ..._menuItems.map((item) => _buildMenuItem(context, item)),
+=======
                 _buildMenuItem(context, 'Dashboard'),
                 _buildMenuItem(context, 'Project'),
                 _buildMenuItem(context, 'Site / Location'),
@@ -128,6 +179,7 @@ class CompanyAdminDrawer extends StatelessWidget {
                 _buildMenuItem(context, 'Toolbox Meeting'),
                 _buildMenuItem(context, 'Report Near Miss'),
                 _buildMenuItem(context, 'My Profile'),
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
                 _buildSignOutItem(context),
 
                 const SizedBox(height: 24),
@@ -144,7 +196,7 @@ class CompanyAdminDrawer extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: isMainMenu
+        onTap: (isMainMenu && _isSuperAdmin)
             ? () {
                 Navigator.of(context).pop();
                 onItemSelected?.call('Dashboard');
@@ -177,8 +229,15 @@ class CompanyAdminDrawer extends StatelessWidget {
   }
 
   Widget _buildMenuItem(BuildContext context, String title) {
+<<<<<<< HEAD
     final bool isActive = activeItem.toLowerCase() == title.toLowerCase() ||
         (title.toLowerCase().contains('toolbox') && activeItem.toLowerCase().contains('toolbox'));
+=======
+    final String active = activeItem.trim().toLowerCase();
+    final String target = title.trim().toLowerCase();
+    final bool isActive = active == target ||
+        (target == 'toolbox meeting' && (active == 'toolbox meetings' || active == 'toolbox meeting'));
+>>>>>>> 21c9cfa62df96e98242c6f62eb09a4e396b9c6d5
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),

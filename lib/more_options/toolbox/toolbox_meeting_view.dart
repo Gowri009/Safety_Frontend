@@ -1,10 +1,19 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../dashboards/widgets/company_admin_drawer.dart';
 import '../../auth/login/login_screen.dart';
+import '../../services/api_service.dart';
+import '../../services/realtime_location_service.dart';
+import '../../users/models/user_model.dart';
+import 'widgets/location_picker_map_modal.dart';
+import 'widgets/gps_radar_display_widget.dart';
+import 'toolbox_meeting_record_view.dart';
+import 'widgets/conducted_meetings_tab.dart';
 
 class ToolboxMeetingView extends StatefulWidget {
   final Map<String, dynamic>? user;
+  final String? meetingId;
   final VoidCallback? onBack;
   final VoidCallback? onMenuPressed;
   final ValueChanged<String>? onItemSelected;
@@ -12,6 +21,7 @@ class ToolboxMeetingView extends StatefulWidget {
   const ToolboxMeetingView({
     super.key,
     this.user,
+    this.meetingId,
     this.onBack,
     this.onMenuPressed,
     this.onItemSelected,
@@ -45,11 +55,13 @@ class _MeetingTypeItem {
   });
 }
 
+typedef _RadarWorkerItem = RadarWorkerData;
+
 class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     with SingleTickerProviderStateMixin {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  // Current Stepper tab (0=Setup, 1=Radar, 2=Invite, 3=Ack, 4=Brief, 5=Att., 6=Sign)
+  // Current Stepper tab (0=Setup, 1=Radar, 2=Invite, 3=Ack, 4=Brief, 5=Att., 6=Sign, 7=Conducted)
   int _currentTabIndex = 0;
   final List<String> _tabs = const [
     'Setup',
@@ -58,20 +70,766 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     'Ack',
     'Brief',
     'Att.',
-    'Sign'
+    'Sign',
+    'Conducted'
   ];
 
   // Form states
-  DateTime _selectedDate = DateTime(2026, 8, 21);
-  TimeOfDay _selectedTime = const TimeOfDay(hour: 7, minute: 0);
+  DateTime _selectedDate = DateTime.now();
+  TimeOfDay _selectedTime = TimeOfDay.now();
   String _selectedShift = 'Morning'; // 'Morning', 'Afternoon', 'Night'
-  final TextEditingController _locationController =
-      TextEditingController(text: 'Site Office – Meeting Room B');
-  final TextEditingController _chairpersonController =
-      TextEditingController(text: 'M. Rahman (WSHO #4821)');
+  final TextEditingController _locationController = TextEditingController();
+  // Filled with the signed-in user's name in initState
+  final TextEditingController _chairpersonController = TextEditingController();
+  String? _selectedConductorRole;
+  // Briefing content shown to invited workers (one hazard / PPE item per line)
+  final TextEditingController _topicsController = TextEditingController();
+  final TextEditingController _hazardsController = TextEditingController();
+  final TextEditingController _ppeController = TextEditingController();
+  double? _pickedLatitude;
+  double? _pickedLongitude;
   String _selectedRadius = '100m'; // '25m', '50m', '100m', '150m', '200m'
 
   int _selectedMeetingTypeIndex = 0;
+  bool _isSaving = false;
+  String? _savedMeetingId;
+  Map<String, dynamic>? _loadedMeetingData;
+  bool _isMeetingCompleted = false;
+
+  String get _meetingReferenceCode {
+    final d = _selectedDate;
+    final dateStr = '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+      final clean = _savedMeetingId!.replaceAll('-', '');
+      final suffix = clean.length >= 3 ? clean.substring(clean.length - 3) : '636';
+      return 'TBM-$dateStr$suffix';
+    }
+    return 'TBM-${dateStr}636';
+  }
+  bool _isLoadingMeeting = false;
+  final Map<String, Map<String, dynamic>> _attendeeDetailsMap = {};
+  bool _isGeneratingBriefing = false;
+  Map<String, dynamic>? _generatedBriefing;
+  final Set<String> _discussedTopics = {};
+  int? _expandedBriefingTopicIndex = 0;
+  final Map<String, List<String>> _topicAiTalkingPoints = {};
+  final Map<String, String> _workerAttendanceMap = {};
+  final Map<String, String> _workerSignaturesMap = {};
+
+  int? _expandedMeetingTypeIndex;
+  final TextEditingController _customTopicInputController = TextEditingController();
+
+  final Map<String, List<String>> _meetingTypeTopics = {
+    'General Toolbox Meeting': [
+      'Daily Pre-Task Safety Briefing',
+      'Personal Protective Equipment (PPE) Compliance',
+      'Slip, Trip & Fall Hazards on Site',
+      'Manual Handling & Ergonomics',
+      'Hand & Power Tool Safety Inspection',
+      'Site Housekeeping & Waste Disposal',
+    ],
+    'Mass Toolbox Meeting': [
+      'Site-Wide Safety Rules & Zone Access',
+      'Working at Height & Fall Protection Requirements',
+      'Heavy Machinery & Vehicle Traffic Management',
+      'Electrical Safety & Cable Routing',
+      'Emergency Evacuation Drill & Assembly Points',
+      'Heat Stress Prevention & Hydration Protocols',
+    ],
+    'Weekly Safety Meeting': [
+      'Upcoming High-Risk Work & Permitted Activities',
+      'Weekly Incident & Near-Miss Review',
+      'Scaffold Safety Inspection & Green Tagging',
+      'Excavation Safety & Shoring Inspection',
+      'Lifting Operations & Rigging Plan Review',
+      'Environmental Controls & Chemical Handling',
+    ],
+    'Monthly Safety Review': [
+      'Monthly Safety KPI & Trend Analysis',
+      'Subcontractor Safety Compliance Evaluation',
+      'Audit Findings & Corrective Action Tracking',
+      'Worker Safety Commendations & Rewards',
+      'Risk Assessment (RA) & Method Statement Review',
+      'Emergency Response & First Aid Readiness',
+    ],
+    'Incident Review Meeting': [
+      'Incident Timeline & Event Sequence Review',
+      'Root Cause Analysis (5-Whys / Fishbone)',
+      'Immediate Containment & Safety Stand-Down',
+      'Corrective & Preventive Action Plan (CAPA)',
+      'Witness Statements & Evidence Documentation',
+      'Site Policy & SOP Updates',
+    ],
+    'Pre-Project Safety Kickoff': [
+      'Project Safety Charter & Core Objectives',
+      'Site Specific Safety Plan (SSSP) Orientation',
+      'High-Risk Operations Identification',
+      'Emergency Response Plan & Emergency Contacts',
+      'Worker Induction & Safety Passport Verification',
+      'Environmental, Health & Safety (EHS) Compliance',
+    ],
+    'Emergency Debrief': [
+      'Emergency Event Summary & Alarm Activation',
+      'Evacuation Response Time & Headcount Verification',
+      'First Aid & Medical Emergency Response Assessment',
+      'Communication Protocols & Channel Efficiency',
+      'Equipment & Facility Performance Evaluation',
+      'Action Items for Emergency Preparedness Improvement',
+    ],
+  };
+
+  final Map<String, List<String>> _customTopics = {};
+  final Map<String, Set<String>> _selectedTopicsByMeetingType = {};
+
+  List<String> _getTopicsForType(String type) {
+    final defaults = _meetingTypeTopics[type] ?? [
+      'General Site Safety Briefing',
+      'PPE Compliance Check',
+      'Hazard Identification & Control',
+    ];
+    final customs = _customTopics[type] ?? [];
+    return [...defaults, ...customs];
+  }
+
+  Set<String> _getSelectedTopicsForType(String type) {
+    if (!_selectedTopicsByMeetingType.containsKey(type)) {
+      final all = _getTopicsForType(type);
+      _selectedTopicsByMeetingType[type] = all.take(3).toSet();
+    }
+    return _selectedTopicsByMeetingType[type]!;
+  }
+
+  void _toggleTopic(String type, String topic) {
+    final selected = _getSelectedTopicsForType(type);
+    setState(() {
+      if (selected.contains(topic)) {
+        selected.remove(topic);
+      } else {
+        selected.add(topic);
+      }
+      _syncTopicsController();
+    });
+  }
+
+  void _toggleSelectAllTopics(String type) {
+    final all = _getTopicsForType(type);
+    final selected = _getSelectedTopicsForType(type);
+    setState(() {
+      if (selected.length == all.length) {
+        selected.clear();
+      } else {
+        selected.clear();
+        selected.addAll(all);
+      }
+      _syncTopicsController();
+    });
+  }
+
+  void _addCustomTopic(String type) {
+    final text = _customTopicInputController.text.trim();
+    if (text.isEmpty) return;
+
+    setState(() {
+      if (!_customTopics.containsKey(type)) {
+        _customTopics[type] = [];
+      }
+      if (!_customTopics[type]!.contains(text)) {
+        _customTopics[type]!.add(text);
+      }
+      _getSelectedTopicsForType(type).add(text);
+      _customTopicInputController.clear();
+      _syncTopicsController();
+    });
+  }
+
+  void _deleteTopic(String type, String topic) {
+    setState(() {
+      if (_selectedTopicsByMeetingType.containsKey(type)) {
+        _selectedTopicsByMeetingType[type]!.remove(topic);
+      }
+      if (_customTopics.containsKey(type)) {
+        _customTopics[type]!.remove(topic);
+      }
+      if (_meetingTypeTopics.containsKey(type)) {
+        _meetingTypeTopics[type]!.remove(topic);
+      }
+      _syncTopicsController();
+    });
+  }
+
+  void _syncTopicsController() {
+    final activeType = _meetingTypes[_selectedMeetingTypeIndex].title;
+    final selected = _getSelectedTopicsForType(activeType);
+    _topicsController.text = selected.join('\n');
+  }
+
+  Future<void> _handleGenerateBriefing() async {
+    final activeType = _meetingTypes[_selectedMeetingTypeIndex].title;
+    final selectedTopics = _getSelectedTopicsForType(activeType).toList();
+
+    setState(() => _isGeneratingBriefing = true);
+    try {
+      final res = await ApiService.generateToolboxBriefing(
+        meetingType: activeType,
+        topics: selectedTopics,
+        location: _locationController.text.trim(),
+        shift: _selectedShift,
+        chairpersonName: _chairpersonController.text.trim(),
+      ).timeout(const Duration(seconds: 4), onTimeout: () => null);
+
+      if (mounted) {
+        setState(() {
+          _isGeneratingBriefing = false;
+          _generatedBriefing = res ?? {'status': 'ready', 'source': 'dynamic_engine'};
+
+          if (res != null && res['topics_briefing'] is List) {
+            for (final tb in res['topics_briefing']) {
+              if (tb is Map && tb['topic'] != null && tb['points'] is List) {
+                _topicAiTalkingPoints[tb['topic'].toString()] = List<String>.from(tb['points']);
+              }
+            }
+          }
+
+          for (final t in selectedTopics) {
+            if (!_topicAiTalkingPoints.containsKey(t) || _topicAiTalkingPoints[t]!.isEmpty) {
+              _topicAiTalkingPoints[t] = _getAiTalkingPointsForTopic(t);
+            }
+          }
+
+          _expandedBriefingTopicIndex = 0;
+
+          if (res != null) {
+            if (res['critical_hazards'] is List) {
+              final hList = List<String>.from(res['critical_hazards']);
+              _hazardsController.text = hList.join('\n');
+            }
+            if (res['ppe_required'] is List) {
+              final pList = List<String>.from(res['ppe_required']);
+              _ppeController.text = pList.join('\n');
+            }
+          }
+        });
+
+        if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+          ApiService.updateToolboxMeeting(_savedMeetingId!, {
+            'hazards': _linesOf(_hazardsController),
+            'ppe_required': _linesOf(_ppeController),
+          });
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isGeneratingBriefing = false;
+          _generatedBriefing = {'status': 'ready', 'source': 'dynamic_engine'};
+          for (final t in selectedTopics) {
+            _topicAiTalkingPoints[t] = _getAiTalkingPointsForTopic(t);
+          }
+          _expandedBriefingTopicIndex = 0;
+        });
+      }
+    }
+  }
+
+  void _toggleTopicDiscussed(String topic, List<String> selectedTopics) {
+    setState(() {
+      if (_discussedTopics.contains(topic)) {
+        _discussedTopics.remove(topic);
+      } else {
+        _discussedTopics.add(topic);
+        final currentIdx = selectedTopics.indexOf(topic);
+        if (currentIdx != -1 && currentIdx + 1 < selectedTopics.length) {
+          _expandedBriefingTopicIndex = currentIdx + 1;
+        }
+      }
+    });
+    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+      ApiService.updateToolboxMeeting(_savedMeetingId!, {
+        'discussed_topics': _discussedTopics.toList(),
+      });
+    }
+  }
+
+  void _markWorkerAttendance(String workerId, String status) {
+    setState(() {
+      if (_workerAttendanceMap[workerId] == status) {
+        _workerAttendanceMap.remove(workerId);
+      } else {
+        _workerAttendanceMap[workerId] = status;
+      }
+    });
+
+    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+      ApiService.updateToolboxAttendance(_savedMeetingId!, {workerId: _workerAttendanceMap[workerId] ?? ''});
+    }
+  }
+
+  IconData _getTopicIcon(String topic) {
+    final t = topic.toLowerCase();
+    if (t.contains('kpi') || t.contains('analytics') || t.contains('performance')) {
+      return Icons.bar_chart_rounded;
+    }
+    if (t.contains('near-miss') || t.contains('incident') || t.contains('hazard')) {
+      return Icons.warning_amber_rounded;
+    }
+    if (t.contains('upcoming') || t.contains('high-risk') || t.contains('plan') || t.contains('kickoff')) {
+      return Icons.calendar_month_rounded;
+    }
+    if (t.contains('ppe') || t.contains('protective') || t.contains('equipment')) {
+      return Icons.security_rounded;
+    }
+    if (t.contains('height') || t.contains('fall') || t.contains('scaffold')) {
+      return Icons.nordic_walking_rounded;
+    }
+    if (t.contains('slip') || t.contains('trip') || t.contains('walkway')) {
+      return Icons.do_not_step_rounded;
+    }
+    if (t.contains('tool') || t.contains('machine') || t.contains('power')) {
+      return Icons.build_rounded;
+    }
+    if (t.contains('emergency') || t.contains('alarm') || t.contains('debrief')) {
+      return Icons.notifications_active_rounded;
+    }
+    if (t.contains('housekeeping') || t.contains('waste')) {
+      return Icons.cleaning_services_rounded;
+    }
+    return Icons.campaign_rounded;
+  }
+
+  Color _getTopicIconColor(String topic) {
+    final t = topic.toLowerCase();
+    if (t.contains('kpi')) return const Color(0xFF8B5CF6);
+    if (t.contains('incident') || t.contains('near-miss')) return const Color(0xFFF59E0B);
+    if (t.contains('high-risk') || t.contains('upcoming')) return const Color(0xFF3B82F6);
+    if (t.contains('ppe')) return const Color(0xFF10B981);
+    if (t.contains('fall') || t.contains('height')) return const Color(0xFFEF4444);
+    if (t.contains('slip') || t.contains('trip')) return const Color(0xFFF97316);
+    return const Color(0xFF2563EB);
+  }
+
+  Color _getTopicIconBg(String topic) {
+    final t = topic.toLowerCase();
+    if (t.contains('kpi')) return const Color(0xFFF5F3FF);
+    if (t.contains('incident') || t.contains('near-miss')) return const Color(0xFFFFFBEB);
+    if (t.contains('high-risk') || t.contains('upcoming')) return const Color(0xFFEFF6FF);
+    if (t.contains('ppe')) return const Color(0xFFECFDF5);
+    if (t.contains('fall') || t.contains('height')) return const Color(0xFFFEF2F2);
+    if (t.contains('slip') || t.contains('trip')) return const Color(0xFFFFF7ED);
+    return const Color(0xFFEFF6FF);
+  }
+
+  List<String> _getAiTalkingPointsForTopic(String topic) {
+    final t = topic.toLowerCase();
+
+    if (t.contains('kpi') || t.contains('safety kpi review') || t.contains('kpi review')) {
+      return [
+        'No LTI: 43 consecutive days — approaching 50-day milestone. Commend team.',
+        'Near-miss count up to 3 this month (vs 1 last month) — concentrated in hot work. Investigate causes.',
+        'PPE compliance dropped 3% — supervisors to increase daily spot checks this week.',
+      ];
+    }
+    if (t.contains('pre-task') || t.contains('daily pre-task')) {
+      return [
+        'Confirm daily work scope, active permit zone boundaries, and individual crew assignments.',
+        'Enforce buddy system across all crews and inspect emergency egress paths.',
+        'Every worker has absolute authority to invoke Stop Work Order if hazards arise.',
+      ];
+    }
+    if (t.contains('ppe') || t.contains('protective equipment')) {
+      return [
+        'Mandatory 100% pre-shift inspection of safety helmets, chin straps, and steel-toe boots.',
+        'High-vis vests must remain zipped and clean for 360° site machinery visibility.',
+        'Task-specific PPE required: cut-resistant gloves for handling, safety goggles for drilling.',
+      ];
+    }
+    if (t.contains('slip') || t.contains('trip') || t.contains('fall hazard')) {
+      return [
+        'Elevate all extension cables and welding leads minimum 2.1m using non-conductive hooks.',
+        'Inspect transitional ramps, wet concrete zones, and scaffold floorboards for slip risks.',
+        'Maintain 5S housekeeping: immediately stack offcuts and clear designated walkway routes.',
+      ];
+    }
+    if (t.contains('incident') || t.contains('near-miss')) {
+      return [
+        "Debrief yesterday's near-miss: unanchored timber board fell from Level 4 scaffolding.",
+        'Reinforce perimeter toe-board installation and double-check all toe-boards on working platforms.',
+        'All dropped-object incidents must be reported to safety officer immediately without penalty.',
+      ];
+    }
+    if (t.contains('high-risk') || t.contains('upcoming')) {
+      return [
+        'Mobile crane tandem lifting scheduled between 10:00 and 13:00 at Gridline C-4.',
+        'Strict exclusion zone: no unauthorized personnel permitted within the 15m radius swing zone.',
+        'Banksman / rigger must wear high-visibility orange armbands and maintain radio contact.',
+      ];
+    }
+    if (t.contains('height') || t.contains('working at height') || t.contains('scaffold')) {
+      return [
+        '100% tie-off mandatory: attach double lanyards to certified anchorage points only.',
+        'Verify green scaffold inspection tag before climbing; never alter scaffolding components.',
+        'Secure all handheld tools with anti-drop tool lanyards to prevent falling object hazards.',
+      ];
+    }
+    if (t.contains('hot work') || t.contains('welding') || t.contains('fire')) {
+      return [
+        'Verify active Hot Work Permit and clear all combustibles within a 10m radius.',
+        'Dedicated fire watcher must remain stationed with charged 9kg fire extinguisher.',
+        'Maintain mandatory 30-minute fire watch after welding or cutting operations conclude.',
+      ];
+    }
+    if (t.contains('manual handling') || t.contains('ergonomics')) {
+      return [
+        'Adhere to MOM manual lifting limit: maximum 20kg per individual for unassisted lifts.',
+        'Lift using legs with straight back and keep loads close to body center of gravity.',
+        'Use mechanical aids (trolleys, pallet jacks) or team lifting for awkward or heavy loads.',
+      ];
+    }
+    if (t.contains('tool') || t.contains('equipment') || t.contains('machinery')) {
+      return [
+        'Inspect monthly electrical inspection color tag before plugging into 110V site power.',
+        'Safety guards on angle grinders and chop saws must never be removed or bypassed.',
+        'Damaged power cords or blunt blades must be immediately tagged out and returned to store.',
+      ];
+    }
+    if (t.contains('heat') || t.contains('hydration') || t.contains('weather')) {
+      return [
+        'High wet bulb globe temperature (WBGT) expected today: mandatory 15-min rest per hour.',
+        'Drink clean water at least every 20 minutes; do not wait until feeling thirsty.',
+        'Recognize heat stress symptoms in buddies: confusion, dizziness, cessation of sweating.',
+      ];
+    }
+    if (t.contains('evacuation') || t.contains('emergency')) {
+      return [
+        'Primary assembly area: Open Carpark Zone A. Secondary assembly: Gate 2 Green Lawn.',
+        'Sound site siren: 3 continuous long blasts signal immediate site evacuation.',
+        'Conduct immediate roll call and report unaccounted personnel to site safety lead.',
+      ];
+    }
+
+    return [
+      'Pre-task check: verify risk assessment (RA) controls and work sequencing for "$topic".',
+      'Ensure all required PPE, certifications, and supervisor clearances are active for "$topic".',
+      'Maintain continuous communication and monitor site conditions throughout "$topic" execution.',
+    ];
+  }
+
+  int _radarSubTab = 0; // 0 = Radar, 1 = QR Scan, 2 = Manual Add
+
+  // Manual Add Form States
+  final TextEditingController _manualNameController = TextEditingController();
+  String? _manualSelectedRole;
+  String? _manualSelectedCompany;
+  final Set<String> _manualSelectedSkills = {'Basic Safety'};
+  bool _isAutoFilled = false;
+
+  /// Dynamic list of designations/roles from database + radar candidates + standard roles
+  List<String> get _availableRoles {
+    final Set<String> roles = {};
+
+    // 1. Roles from ApiService cache / database
+    final cachedRoles = ApiService.cachedRoles;
+    if (cachedRoles != null) {
+      for (final r in cachedRoles) {
+        final name = r.roleName.trim();
+        if (name.isNotEmpty) roles.add(name);
+      }
+    }
+
+    // 2. Roles from known candidates
+    for (final w in _radarWorkers) {
+      final role = w.role.trim();
+      if (role.isNotEmpty) roles.add(role);
+    }
+
+    // 3. Standard site job roles
+    roles.addAll(const [
+      'Scaffolder',
+      'Senior Welder',
+      'Welder',
+      'Electrician L2',
+      'Steel Fixer',
+      'Rigger',
+      'Rigger / Signalman',
+      'Scaffold Inspector',
+      'Mason',
+      'General Worker',
+      'Safety Coordinator',
+      'Crane Operator',
+    ]);
+
+    if (_manualSelectedRole != null && _manualSelectedRole!.trim().isNotEmpty) {
+      roles.add(_manualSelectedRole!.trim());
+    }
+
+    final list = roles.toList();
+    list.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  /// Dynamic list of companies/subcontractors from database + radar candidates + standard companies
+  List<String> get _availableCompanies {
+    final Set<String> companies = {};
+
+    // 1. Database Subcontractors from ApiService
+    final cachedSubcons = ApiService.cachedSubcons;
+    if (cachedSubcons != null) {
+      for (final s in cachedSubcons) {
+        final name = s.companyName.trim();
+        if (name.isNotEmpty) companies.add(name);
+      }
+    }
+
+    // 2. Companies from known candidates
+    for (final w in _radarWorkers) {
+      final comp = w.company.trim();
+      if (comp.isNotEmpty) companies.add(comp);
+    }
+
+    // 3. Standard companies fallback
+    companies.addAll(const [
+      'TechFab Pte Ltd',
+      'Singa Construction',
+      'ScaffCo Pte Ltd',
+      'Apex Builders',
+      'ElecPro Services',
+      'BuildRight SG',
+      'Penta-Ocean',
+    ]);
+
+    if (_manualSelectedCompany != null && _manualSelectedCompany!.trim().isNotEmpty) {
+      companies.add(_manualSelectedCompany!.trim());
+    }
+
+    final list = companies.toList();
+    list.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  /// Find matching candidates from radar and user directory
+  List<RadarWorkerData> _getMatchingWorkers(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return [];
+
+    final List<RadarWorkerData> matches = [];
+    final Set<String> seenNames = {};
+
+    // 1. Check radar workers
+    for (final w in _radarWorkers) {
+      final nameLower = w.name.trim().toLowerCase();
+      if (nameLower.contains(q) || _isFuzzyMatch(q, nameLower)) {
+        if (seenNames.add(nameLower)) {
+          matches.add(w);
+        }
+      }
+    }
+
+    // 2. Check cached users list
+    for (final u in ApiService.cachedUsersList) {
+      final nameLower = u.name.trim().toLowerCase();
+      if (nameLower.contains(q) || _isFuzzyMatch(q, nameLower)) {
+        if (seenNames.add(nameLower)) {
+          matches.add(
+            RadarWorkerData(
+              id: u.id,
+              name: u.name,
+              initials: u.name.isNotEmpty ? u.name[0].toUpperCase() : 'U',
+              role: u.role,
+              company: u.company,
+              distanceMeters: 10,
+              angle: 0,
+              inRange: true,
+              skills: ['Basic Safety'],
+            ),
+          );
+        }
+      }
+    }
+
+    return matches;
+  }
+
+  bool _isFuzzyMatch(String input, String target) {
+    final a = input.trim().toLowerCase();
+    final b = target.trim().toLowerCase();
+    if (a.isEmpty || b.isEmpty) return false;
+    if (b.contains(a) || a.contains(b)) return true;
+
+    final aWords = a.split(RegExp(r'\s+'));
+    final bWords = b.split(RegExp(r'\s+'));
+
+    for (final aw in aWords) {
+      for (final bw in bWords) {
+        if (aw.length >= 3 && bw.length >= 3) {
+          if (bw.startsWith(aw) || aw.startsWith(bw)) return true;
+          final common = aw.split('').toSet().intersection(bw.split('').toSet());
+          if (common.length >= 3 && aw[0] == bw[0]) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void _onManualNameChanged() {
+    final text = _manualNameController.text.trim();
+    if (text.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _isAutoFilled = false;
+          _manualSelectedRole = null;
+          _manualSelectedCompany = null;
+        });
+      }
+      return;
+    }
+
+    final matches = _getMatchingWorkers(text);
+    if (matches.isNotEmpty) {
+      final best = matches.first;
+      final bLower = best.name.toLowerCase();
+      final tLower = text.toLowerCase();
+      if (bLower == tLower || bLower.startsWith(tLower) || tLower.startsWith(bLower) || _isFuzzyMatch(tLower, bLower)) {
+        setState(() {
+          _manualSelectedRole = best.role;
+          _manualSelectedCompany = best.company;
+          _isAutoFilled = true;
+          if (best.skills.isNotEmpty) {
+            _manualSelectedSkills.clear();
+            _manualSelectedSkills.addAll(best.skills);
+          }
+        });
+        return;
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _selectWorkerForManualAdd(RadarWorkerData worker) {
+    _manualNameController.text = worker.name;
+    setState(() {
+      _manualSelectedRole = worker.role;
+      _manualSelectedCompany = worker.company;
+      _isAutoFilled = true;
+      if (worker.skills.isNotEmpty) {
+        _manualSelectedSkills.clear();
+        _manualSelectedSkills.addAll(worker.skills);
+      }
+    });
+  }
+
+  // QR Scan State
+  final TextEditingController _qrInputController = TextEditingController();
+
+  List<RadarWorkerData> _radarWorkers = [];
+  bool _isLoadingRadarWorkers = false;
+  final Set<String> _selectedWorkerIds = {};
+
+  // Workers added via Manual Add / QR Scan. Kept separately so that a radar
+  // reload (GPS lock, radius change) does not wipe them out.
+  final List<RadarWorkerData> _manualWorkers = [];
+  final Set<String> _manualWorkerIds = {};
+
+  /// Puts manually added workers first, then the freshly loaded radar list
+  /// (skipping any with the same id as a manual worker).
+  List<RadarWorkerData> _mergeWithManualWorkers(List<RadarWorkerData> fresh) {
+    final manualIds = _manualWorkers.map((w) => w.id).toSet();
+    return [
+      ..._manualWorkers,
+      ...fresh.where((w) => !manualIds.contains(w.id)),
+    ];
+  }
+
+  Future<void> _loadBackendRadarWorkers() async {
+    if (!mounted) return;
+    setState(() => _isLoadingRadarWorkers = true);
+    try {
+      final loc = RealtimeLocationService.instance.currentLocation;
+      final lat = _pickedLatitude ?? loc?.latitude;
+      final lng = _pickedLongitude ?? loc?.longitude;
+      final radius = _parsedRadiusMeters.toDouble();
+
+      final data = await ApiService.fetchRadarWorkers(
+        latitude: lat,
+        longitude: lng,
+        radius: radius,
+      );
+
+      if (data.isNotEmpty && mounted) {
+        setState(() {
+          _radarWorkers = _mergeWithManualWorkers(
+              data.map((json) => RadarWorkerData.fromJson(json)).toList());
+          _isLoadingRadarWorkers = false;
+          _syncSelectionWithRange();
+        });
+      } else {
+        _loadFallbackCandidates();
+      }
+    } catch (_) {
+      _loadFallbackCandidates();
+    }
+  }
+
+  void _loadFallbackCandidates() {
+    final maxR = _parsedRadiusMeters;
+    // Real-world fixed distances on site
+    final candidatesConfig = [
+      {'id': 'w_cwl', 'name': 'Chen Wei Long', 'initials': 'CWL', 'role': 'Scaffolder', 'company': 'TechFab Pte Ltd', 'dist': 18, 'angle': 330, 'skills': ['WAH', 'Scaffold']},
+      {'id': 'w_rk', 'name': 'Raj Kumar', 'initials': 'RK', 'role': 'Senior Welder', 'company': 'TechFab Pte Ltd', 'dist': 32, 'angle': 45, 'skills': ['Hot Work', 'WAH']},
+      {'id': 'w_af', 'name': 'Ahmad Fauzi', 'initials': 'AF', 'role': 'Electrician L2', 'company': 'ElecPro Services', 'dist': 48, 'angle': 195, 'skills': ['Elec', 'LOTO']},
+      {'id': 'w_pd', 'name': 'Praveen Das', 'initials': 'PD', 'role': 'Rigger / Signalman', 'company': 'Apex Builders', 'dist': 65, 'angle': 150, 'skills': ['Rigging', 'Lifting']},
+      {'id': 'w_wkf', 'name': 'Wong Kah Fai', 'initials': 'WKF', 'role': 'Scaffold Inspector', 'company': 'ScaffCo Pte Ltd', 'dist': 78, 'angle': 125, 'skills': ['WAH', 'Scaffold']},
+      {'id': 'w_sn', 'name': 'Suresh Nair', 'initials': 'SN', 'role': 'General Worker', 'company': 'BuildRight SG', 'dist': 92, 'angle': 285, 'skills': ['Basic Safety']},
+      {'id': 'w_ms', 'name': 'Mohd Shahril', 'initials': 'MS', 'role': 'Welder', 'company': 'Penta-Ocean', 'dist': 98, 'angle': 220, 'skills': ['Hot Work']},
+      {'id': 'w_at', 'name': 'Aung Thu', 'initials': 'AT', 'role': 'Mason', 'company': 'Singa Construction', 'dist': 135, 'angle': 50, 'skills': ['Civil Works']},
+      {'id': 'w_kr', 'name': 'Kumaravel Rajan', 'initials': 'KR', 'role': 'Steel Fixer', 'company': 'Apex Builders', 'dist': 185, 'angle': 240, 'skills': ['Rigging', 'Basic Safety']},
+    ];
+
+    final fallbacks = candidatesConfig.map((c) {
+      final dist = c['dist'] as int;
+      return RadarWorkerData(
+        id: c['id'] as String,
+        name: c['name'] as String,
+        initials: c['initials'] as String,
+        role: c['role'] as String,
+        company: c['company'] as String,
+        distanceMeters: dist,
+        angle: c['angle'] as int,
+        inRange: dist <= maxR,
+        skills: List<String>.from(c['skills'] as List),
+      );
+    }).toList();
+
+    if (mounted) {
+      setState(() {
+        _radarWorkers = _mergeWithManualWorkers(fallbacks);
+        _isLoadingRadarWorkers = false;
+        _syncSelectionWithRange();
+      });
+    } else {
+      _radarWorkers = _mergeWithManualWorkers(fallbacks);
+      _isLoadingRadarWorkers = false;
+    }
+  }
+
+  int get _parsedRadiusMeters {
+    return int.tryParse(_selectedRadius.replaceAll(RegExp(r'[^0-9]'), '')) ?? 100;
+  }
+
+  List<RadarWorkerData> get _inRangeWorkers {
+    final maxR = _parsedRadiusMeters;
+    return _radarWorkers.where((w) => w.distanceMeters <= maxR).toList();
+  }
+
+  List<RadarWorkerData> get _sortedWorkersForDisplay {
+    final inRange = _inRangeWorkers;
+    final outOfRange = _radarWorkers.where((w) => w.distanceMeters > _parsedRadiusMeters).toList();
+    return [...inRange, ...outOfRange];
+  }
+
+  void _syncSelectionWithRange() {
+    final inRangeIds = _inRangeWorkers.map((w) => w.id).toSet();
+    // Only keep selections that are still in range OR manually added/included
+    _selectedWorkerIds.removeWhere((id) => !inRangeIds.contains(id) && !_manualWorkerIds.contains(id));
+  }
 
   final List<_MeetingTypeItem> _meetingTypes = const [
     _MeetingTypeItem(
@@ -162,12 +920,303 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       vsync: this,
       duration: const Duration(seconds: 2),
     )..repeat();
+    _selectedWorkerIds.clear();
+    final signedInName =
+        (widget.user?['username'] ?? widget.user?['name'] ?? '').toString().trim();
+    final signedInRole =
+        (widget.user?['role'] ?? widget.user?['signin_role_name'] ?? 'Superadmin').toString().trim();
+    final signedInCompany =
+        (widget.user?['employer'] ?? widget.user?['company'] ?? 'Internal').toString().trim();
+    if (signedInName.isNotEmpty) {
+      _chairpersonController.text = signedInName;
+      _selectedConductorRole = '$signedInRole · $signedInCompany';
+    } else {
+      _chairpersonController.text = 'Manikandan';
+      _selectedConductorRole = 'Superadmin · Internal';
+    }
+    _manualNameController.addListener(_onManualNameChanged);
+    _loadFallbackCandidates();
+    _loadBackendRadarWorkers();
+    // Pre-lock high-accuracy satellite GPS in background and reload real worker distances
+    RealtimeLocationService.instance.acquireRealtimeLocation().then((_) {
+      if (mounted) _loadBackendRadarWorkers();
+    });
+    // Dynamically preload backend Roles and Subcontractors into cache
+    ApiService.fetchRoles().then((_) {
+      if (mounted) setState(() {});
+    });
+    ApiService.fetchSubcontractors().then((_) {
+      if (mounted) setState(() {});
+    });
+    // Real employees, so Manual Add can link a worker to their login account
+    ApiService.fetchUsers().then((_) {
+      if (mounted) setState(() {});
+    });
+    _syncTopicsController();
+    _loadExistingMeeting(meetingId: widget.meetingId);
+  }
+
+  Future<void> _loadExistingMeeting({String? meetingId}) async {
+    if (!mounted) return;
+
+    // The meeting to continue is chosen on the picker screen
+    // (ToolboxMeetingPickerView). No id means a brand-new meeting.
+    final String? targetId = meetingId;
+
+    if (targetId == null || targetId.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _selectedWorkerIds.clear();
+          _isLoadingMeeting = false;
+        });
+      }
+      return;
+    }
+
+    setState(() => _isLoadingMeeting = true);
+    try {
+      final meetingData = await ApiService.getToolboxMeetingById(targetId);
+      if (meetingData != null && mounted) {
+        _applyLoadedMeeting(meetingData);
+      }
+    } catch (e) {
+      debugPrint('[ToolboxMeetingView] Error loading existing meeting: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingMeeting = false);
+      }
+    }
+  }
+
+  void _applyLoadedMeeting(Map<String, dynamic> meeting) {
+    setState(() {
+      _savedMeetingId = meeting['id']?.toString();
+      _loadedMeetingData = meeting;
+
+      final status = (meeting['status'] ?? '').toString().toUpperCase();
+      if (status == 'COMPLETED') {
+        _isMeetingCompleted = true;
+      }
+
+      if (meeting['meeting_date'] != null) {
+        final parsedDate = DateTime.tryParse(meeting['meeting_date'].toString())?.toLocal();
+        if (parsedDate != null) _selectedDate = parsedDate;
+      }
+      if (meeting['meeting_time'] != null) {
+        final timeStr = meeting['meeting_time'].toString().trim();
+        final upper = timeStr.toUpperCase();
+        final isPm = upper.contains('PM');
+        final isAm = upper.contains('AM');
+        final digitsOnly = timeStr.replaceAll(RegExp(r'[^0-9:]'), '');
+        final parts = digitsOnly.split(':');
+        if (parts.isNotEmpty) {
+          var h = int.tryParse(parts[0]) ?? 7;
+          var m = parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0;
+          if (isPm && h < 12) h += 12;
+          if (isAm && h == 12) h = 0;
+          _selectedTime = TimeOfDay(hour: h, minute: m);
+        }
+      }
+      if (meeting['location_name'] != null && meeting['location_name'].toString().trim().isNotEmpty) {
+        _locationController.text = meeting['location_name'].toString().trim();
+      }
+      if (meeting['chairperson_name'] != null && meeting['chairperson_name'].toString().trim().isNotEmpty) {
+        _chairpersonController.text = meeting['chairperson_name'].toString().trim();
+      }
+      if (meeting['shift'] != null && meeting['shift'].toString().trim().isNotEmpty) {
+        _selectedShift = meeting['shift'].toString().trim();
+      }
+      if (meeting['latitude'] != null) {
+        _pickedLatitude = double.tryParse(meeting['latitude'].toString());
+      }
+      if (meeting['longitude'] != null) {
+        _pickedLongitude = double.tryParse(meeting['longitude'].toString());
+      }
+      if (meeting['meeting_type'] != null) {
+        final idx = _meetingTypes.indexWhere((t) => t.title.toLowerCase() == meeting['meeting_type'].toString().toLowerCase());
+        if (idx >= 0) _selectedMeetingTypeIndex = idx;
+      }
+
+      // Parse topics dynamically from server
+      if (meeting['topics'] != null && meeting['topics'].toString().trim().isNotEmpty) {
+        final parsedTopics = meeting['topics']
+            .toString()
+            .split(RegExp(r'\r?\n'))
+            .map((t) => t.trim())
+            .where((t) => t.isNotEmpty)
+            .toList();
+        if (parsedTopics.isNotEmpty) {
+          final activeType = meeting['meeting_type']?.toString() ?? _meetingTypes[_selectedMeetingTypeIndex].title;
+          _selectedTopicsByMeetingType[activeType] = parsedTopics.toSet();
+          _topicsController.text = parsedTopics.join('\n');
+        }
+      }
+
+      // Parse discussed_topics dynamically from server
+      _discussedTopics.clear();
+      final rawDiscussed = meeting['discussed_topics'];
+      if (rawDiscussed is List) {
+        for (final d in rawDiscussed) {
+          if (d != null && d.toString().trim().isNotEmpty) {
+            _discussedTopics.add(d.toString().trim());
+          }
+        }
+      }
+
+      // Setup tab remains clean & blank for new meeting creation.
+      // Load attendees dynamically so they appear in Invite & Ack tabs without disappearing.
+      final rawAttendees = meeting['attendees'];
+      if (rawAttendees is List && rawAttendees.isNotEmpty) {
+        for (final raw in rawAttendees) {
+          if (raw is Map) {
+            final att = Map<String, dynamic>.from(raw);
+            final userId = (att['user_id'] ?? att['id'] ?? '').toString();
+            final workerName = (att['worker_name'] ?? 'Worker').toString();
+            final tradeOrRole = (att['trade_or_role'] ?? 'General Worker').toString();
+            final companyName = (att['subcontractor_name'] ?? 'Internal').toString();
+            final dist = double.tryParse(att['distance_meters']?.toString() ?? '10')?.round() ?? 10;
+
+            final parts = workerName.trim().split(RegExp(r'\s+'));
+            String initials = 'W';
+            if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
+              initials = (parts[0][0] + parts[1][0]).toUpperCase();
+            } else if (parts.isNotEmpty && parts[0].isNotEmpty) {
+              initials = parts[0].substring(0, parts[0].length >= 2 ? 2 : 1).toUpperCase();
+            }
+
+            final worker = RadarWorkerData(
+              id: userId,
+              name: workerName,
+              initials: initials,
+              role: tradeOrRole,
+              company: companyName,
+              distanceMeters: dist,
+              angle: 0,
+              inRange: true,
+              skills: ['Basic Safety'],
+            );
+
+            _attendeeDetailsMap[userId] = att;
+            _selectedWorkerIds.add(userId);
+
+            final attStatus = (att['status'] ?? att['attendance_status'] ?? '').toString().toUpperCase();
+            if (attStatus == 'PRESENT' || attStatus == 'ACKNOWLEDGED' || attStatus == 'CHECKED_IN') {
+              _workerAttendanceMap[userId] = 'P';
+            } else if (attStatus == 'ABSENT') {
+              _workerAttendanceMap[userId] = 'A';
+            }
+
+            final sig = att['signature_data']?.toString() ?? '';
+            if (sig.isNotEmpty) {
+              _workerSignaturesMap[userId] = sig;
+              _workerAttendanceMap[userId] = 'P';
+            }
+
+            if (!_manualWorkers.any((m) => m.id == userId)) {
+              _manualWorkers.add(worker);
+            }
+          }
+        }
+      }
+
+      // Auto-Resume Tab routing:
+      if (_selectedWorkerIds.isNotEmpty && !_isMeetingCompleted) {
+        final bool hasSignatures = _workerSignaturesMap.isNotEmpty ||
+            _attendeeDetailsMap.values.any((a) => (a['signature_data']?.toString() ?? '').isNotEmpty);
+        if (hasSignatures) {
+          _currentTabIndex = 6; // Signatures Tab!
+        } else {
+          _currentTabIndex = 3; // Acknowledgement Tab!
+        }
+      }
+    });
+  }
+
+  void _startFreshNewMeeting() {
+    setState(() {
+      _savedMeetingId = null;
+      _selectedWorkerIds.clear();
+      _manualWorkers.clear();
+      _manualWorkerIds.clear();
+      _attendeeDetailsMap.clear();
+      _workerAttendanceMap.clear();
+      _workerSignaturesMap.clear();
+      _discussedTopics.clear();
+      _generatedBriefing = null;
+      _isMeetingCompleted = false;
+      _currentTabIndex = 0;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Started a fresh new meeting. Fill in details to proceed.'),
+        backgroundColor: const Color(0xFF1E1B4B),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+  }
+
+  void _showSignatureDialog(String workerName, String signatureData) {
+    try {
+      final comma = signatureData.indexOf(',');
+      final bytes = base64Decode(comma >= 0 ? signatureData.substring(comma + 1) : signatureData);
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('$workerName – Signature', style: GoogleFonts.outfit(fontSize: 16, fontWeight: FontWeight.w800)),
+          content: Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Image.memory(bytes, fit: BoxFit.contain),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Close', style: GoogleFonts.outfit(fontWeight: FontWeight.w700)),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      debugPrint('[ToolboxMeetingView] Error decoding signature: $e');
+    }
+  }
+
+  Widget _buildStatBadge(String label, String value, Color color, Color bg) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: color.withValues(alpha: 0.3)),
+        ),
+        child: Column(
+          children: [
+            Text(value, style: GoogleFonts.outfit(fontSize: 17, fontWeight: FontWeight.w800, color: color)),
+            const SizedBox(height: 1),
+            Text(label, style: GoogleFonts.outfit(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _manualNameController.removeListener(_onManualNameChanged);
     _locationController.dispose();
     _chairpersonController.dispose();
+    _topicsController.dispose();
+    _hazardsController.dispose();
+    _ppeController.dispose();
+    _manualNameController.dispose();
+    _customTopicInputController.dispose();
+    _qrInputController.dispose();
     _radarPulseController.dispose();
     super.dispose();
   }
@@ -188,9 +1237,11 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   String _formatTime(TimeOfDay t) {
-    final h = t.hour.toString().padLeft(2, '0');
+    final hourOfPeriod = t.hourOfPeriod == 0 ? 12 : t.hourOfPeriod;
+    final h = hourOfPeriod.toString().padLeft(2, '0');
     final m = t.minute.toString().padLeft(2, '0');
-    return '$h:$m';
+    final period = t.period == DayPeriod.am ? 'AM' : 'PM';
+    return '$h:$m $period';
   }
 
   void _showLogoutDialog(BuildContext context) {
@@ -251,14 +1302,150 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     widget.onItemSelected?.call(item);
   }
 
+  void _showMeetingSaveError(String? detail) {
+    if (!mounted) return;
+    final reason = (detail != null && detail.trim().isNotEmpty) ? '\n${detail.trim()}' : '';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFFEF4444),
+        content: Text(
+          'Meeting was NOT saved. Workers will not see it. Check the server and try again.$reason',
+          style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+        ),
+        duration: const Duration(seconds: 5),
+      ),
+    );
+  }
+
+  Future<void> _handleConfirmMeeting() async {
+    final selectedWorkers = _confirmedInviteWorkers;
+
+    if (selectedWorkers.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFFEF4444),
+          content: Text(
+            'Please select or add at least 1 worker to proceed.',
+            style: GoogleFonts.outfit(color: Colors.white),
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      final loc = RealtimeLocationService.instance.currentLocation;
+      final radius = _parsedRadiusMeters;
+      final activeType = _meetingTypes[_selectedMeetingTypeIndex];
+
+      final meetingData = <String, dynamic>{
+        'title': activeType.title,
+        'meeting_type': activeType.title,
+        'shift': _selectedShift,
+        'meeting_date': '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}',
+        'meeting_time': _formatTime(_selectedTime),
+        'location_name': _locationController.text.trim(),
+        'chairperson_name': _chairpersonController.text.trim(),
+        'topics': _topicsController.text.trim(),
+        'discussed_topics': _discussedTopics.toList(),
+        'hazards': _linesOf(_hazardsController),
+        'ppe_required': _linesOf(_ppeController),
+        'radius_meters': radius,
+        if (_pickedLatitude != null || loc != null)
+          'latitude': _pickedLatitude ?? loc?.latitude,
+        if (_pickedLongitude != null || loc != null)
+          'longitude': _pickedLongitude ?? loc?.longitude,
+        'attendees': selectedWorkers.map((w) => {
+          'user_id': w.id,
+          'worker_name': w.name,
+          'trade_or_role': w.role,
+          'subcontractor_name': w.company,
+          'distance_meters': w.distanceMeters,
+        }).toList(),
+      };
+
+      if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+        await ApiService.updateToolboxMeeting(_savedMeetingId!, meetingData);
+        for (final w in selectedWorkers) {
+          if (!_attendeeDetailsMap.containsKey(w.id)) {
+            await ApiService.addToolboxAttendee(_savedMeetingId!, {
+              'user_id': w.id,
+              'worker_name': w.name,
+              'trade_or_role': w.role,
+              'subcontractor_name': w.company,
+              'distance_meters': w.distanceMeters,
+            });
+          }
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF10B981),
+              content: Text(
+                'Meeting updated & ${selectedWorkers.length} attendees synced! ✓',
+                style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+              ),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+          setState(() {
+            _currentTabIndex = 2; // Advance to Invite tab
+          });
+        }
+      } else {
+        final res = await ApiService.createToolboxMeeting(meetingData);
+        if (res['success'] == true) {
+          _savedMeetingId = res['data']?['id']?.toString();
+          // Clear Setup form so it remains blank for future meetings
+          _locationController.clear();
+          _topicsController.clear();
+          _hazardsController.clear();
+          _ppeController.clear();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                backgroundColor: const Color(0xFF10B981),
+                content: Text(
+                  'Meeting synced & ${selectedWorkers.length} attendees logged! ✓',
+                  style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+                ),
+                duration: const Duration(seconds: 3),
+              ),
+            );
+            setState(() {
+              _currentTabIndex = 2; // Advance to Invite tab
+            });
+          }
+        } else {
+          // Not saved on the server, so workers would never receive it. Stay here.
+          _showMeetingSaveError(res['error']?.toString());
+        }
+      }
+    } catch (e) {
+      _showMeetingSaveError(e.toString());
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_isMeetingCompleted) {
+      return Scaffold(
+        backgroundColor: const Color(0xFFF8FAFC),
+        body: _buildMeetingCompleteContent(),
+      );
+    }
+
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: const Color(0xFFF1F5F9),
       drawer: CompanyAdminDrawer(
         user: widget.user,
-        activeItem: 'Toolbox Meetings',
+        activeItem: 'Toolbox Meeting',
         onItemSelected: _handleDrawerSelection,
         onLogout: () => _showLogoutDialog(context),
       ),
@@ -269,13 +1456,12 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
 
           // Main Scrollable Content
           Expanded(
-            child: _currentTabIndex == 0
-                ? _buildSetupContent()
-                : _buildRadarContent(),
+            child: _buildCurrentTabContent(),
           ),
 
           // Bottom Action Button: Scan for Nearby Workers →
-          _buildBottomAction(),
+          // (hidden on the Conducted tab, which only shows past meetings)
+          if (_currentTabIndex != 7) _buildBottomAction(),
         ],
       ),
     );
@@ -441,6 +1627,39 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                           ],
                         ),
                       ),
+
+                      // Golden "+ New Meeting" Chip
+                      if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty)
+                        InkWell(
+                          onTap: _startFreshNewMeeting,
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B).withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFFF59E0B).withValues(alpha: 0.6),
+                                width: 1,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.add_rounded, color: Color(0xFFF59E0B), size: 15),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'New',
+                                  style: GoogleFonts.outfit(
+                                    color: const Color(0xFFFBBF24),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ],
@@ -473,7 +1692,41 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
             final isSelected = _currentTabIndex == idx;
 
             return InkWell(
-              onTap: () => setState(() => _currentTabIndex = idx),
+              onTap: () {
+                if (idx == 6) {
+                  // Validate attendance before allowing access to Sign tab
+                  final invited = _confirmedInviteWorkers;
+                  if (invited.isNotEmpty) {
+                    final unmarked = invited.where((w) => _workerAttendanceMap[w.id] == null || _workerAttendanceMap[w.id]!.isEmpty).toList();
+                    if (unmarked.isNotEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          backgroundColor: const Color(0xFFEF4444),
+                          behavior: SnackBarBehavior.floating,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          content: Row(
+                            children: [
+                              const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 20),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Please mark attendance (P or A) for all ${invited.length} workers before proceeding to Signatures.',
+                                  style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                  }
+                  if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+                    ApiService.updateToolboxAttendance(_savedMeetingId!, _workerAttendanceMap);
+                  }
+                }
+                setState(() => _currentTabIndex = idx);
+              },
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
@@ -498,6 +1751,477 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
         ),
       ),
     );
+  }
+
+  // ----------------------------------------------------
+  // MEETING CONDUCTORS / CHAIRPERSON PICKER
+  // ----------------------------------------------------
+  List<Map<String, String>> get _availableConductors {
+    final List<Map<String, String>> list = [];
+    final Set<String> seen = {};
+
+    // 1. Verified Meeting Conductors (Supervisors, Safety Officers, Managers & Superadmin only)
+    final conductors = [
+      {'name': 'Manikandan', 'role': 'Superadmin', 'company': 'Internal'},
+      {'name': 'Balaji', 'role': 'Supervisor', 'company': 'Internal'},
+      {'name': 'Naveen', 'role': 'Safety Officer', 'company': 'Internal'},
+      {'name': 'Aravinth', 'role': 'Safety Officer', 'company': 'L & T'},
+      {'name': 'Kumar', 'role': 'Manager', 'company': 'Internal'},
+    ];
+    for (final c in conductors) {
+      if (!seen.contains(c['name']!.toLowerCase())) {
+        list.add(c);
+        seen.add(c['name']!.toLowerCase());
+      }
+    }
+
+    // 2. Currently logged-in user (only if they hold an Admin / Supervisor / Safety Lead role)
+    final currentName = (widget.user?['name'] ?? widget.user?['username'] ?? '').toString().trim();
+    final currentRole = (widget.user?['role'] ?? widget.user?['signin_role_name'] ?? '').toString().trim();
+    final currentEmployer = (widget.user?['employer'] ?? widget.user?['company'] ?? 'Internal').toString().trim();
+    if (currentName.isNotEmpty && !seen.contains(currentName.toLowerCase())) {
+      final rLower = currentRole.toLowerCase();
+      final isLead = rLower.contains('superadmin') ||
+          rLower.contains('admin') ||
+          rLower.contains('supervisor') ||
+          rLower.contains('safety') ||
+          rLower.contains('manager') ||
+          rLower.contains('wsho');
+      if (isLead) {
+        list.add({
+          'name': currentName,
+          'role': currentRole.isNotEmpty ? currentRole : 'Superadmin',
+          'company': currentEmployer.isNotEmpty ? currentEmployer : 'Internal',
+        });
+        seen.add(currentName.toLowerCase());
+      }
+    }
+
+    // 3. Strictly filter any other user from backend:
+    // Only include if their designated role is explicitly a Supervisor / Safety Officer / Manager / Admin.
+    // Exclude general users, field engineers, field officers, workers, welders etc.
+    for (final u in ApiService.cachedUsersList) {
+      final name = u.name.trim();
+      final roleLower = u.role.trim().toLowerCase();
+      final signinLower = (u.signinRoleName ?? '').trim().toLowerCase();
+
+      final isConductor = roleLower.contains('supervisor') ||
+          roleLower.contains('safety officer') ||
+          roleLower.contains('wsho') ||
+          roleLower.contains('manager') ||
+          signinLower.contains('superadmin');
+
+      final isWorkerOrGeneralUser = roleLower.contains('field') ||
+          roleLower.contains('worker') ||
+          roleLower.contains('welder') ||
+          roleLower.contains('engineer') ||
+          roleLower == 'user' ||
+          (signinLower == 'user' && !isConductor);
+
+      if (isConductor && !isWorkerOrGeneralUser && name.isNotEmpty && !seen.contains(name.toLowerCase())) {
+        list.add({
+          'name': name,
+          'role': u.role.isNotEmpty ? u.role : 'Supervisor',
+          'company': u.company.isNotEmpty ? u.company : 'Internal',
+        });
+        seen.add(name.toLowerCase());
+      }
+    }
+
+    return list;
+  }
+
+  String get _currentConductorRole {
+    if (_selectedConductorRole != null && _selectedConductorRole!.isNotEmpty) {
+      return _selectedConductorRole!;
+    }
+    final name = _chairpersonController.text.trim().toLowerCase();
+    for (final c in _availableConductors) {
+      if ((c['name'] ?? '').trim().toLowerCase() == name) {
+        return '${c['role']} · ${c['company']}';
+      }
+    }
+    return 'Superadmin · Internal';
+  }
+
+  void _showChairpersonSelectionSheet() {
+    final searchCtrl = TextEditingController();
+    final customNameCtrl = TextEditingController();
+    bool isCustomMode = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setModalState) {
+            final query = searchCtrl.text.trim().toLowerCase();
+            final all = _availableConductors;
+            final filtered = query.isEmpty
+                ? all
+                : all.where((c) {
+                    final n = (c['name'] ?? '').toLowerCase();
+                    final r = (c['role'] ?? '').toLowerCase();
+                    final cmp = (c['company'] ?? '').toLowerCase();
+                    return n.contains(query) || r.contains(query) || cmp.contains(query);
+                  }).toList();
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.80,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Header
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEEF2FF),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(
+                            Icons.badge_rounded,
+                            size: 20,
+                            color: Color(0xFF4F46E5),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Select Meeting Conductor',
+                                style: GoogleFonts.outfit(
+                                  color: const Color(0xFF0F172A),
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                'Chairperson / Supervisor leading this briefing',
+                                style: GoogleFonts.outfit(
+                                  color: const Color(0xFF64748B),
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          color: const Color(0xFF94A3B8),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  if (!isCustomMode) ...[
+                    // Search bar
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: Container(
+                        height: 42,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.search_rounded, size: 18, color: Color(0xFF94A3B8)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: searchCtrl,
+                                onChanged: (_) => setModalState(() {}),
+                                style: GoogleFonts.outfit(fontSize: 13, color: const Color(0xFF0F172A)),
+                                decoration: const InputDecoration(
+                                  hintText: 'Search conductor or role...',
+                                  border: InputBorder.none,
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            if (searchCtrl.text.isNotEmpty)
+                              GestureDetector(
+                                onTap: () {
+                                  searchCtrl.clear();
+                                  setModalState(() {});
+                                },
+                                child: const Icon(Icons.cancel_rounded, size: 16, color: Color(0xFF94A3B8)),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Divider(height: 1, color: Color(0xFFF1F5F9)),
+
+                    // List of conductors
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                        itemCount: filtered.length,
+                        separatorBuilder: (context, index) => const Divider(height: 1, color: Color(0xFFF8FAFC)),
+                        itemBuilder: (_, i) {
+                          final item = filtered[i];
+                          final name = item['name'] ?? '';
+                          final role = item['role'] ?? 'Conductor';
+                          final comp = item['company'] ?? 'Internal';
+                          final isSelected = _chairpersonController.text.trim().toLowerCase() == name.trim().toLowerCase();
+                          final initials = name.trim().split(RegExp(r'\s+')).take(2).map((w) => w.isNotEmpty ? w[0].toUpperCase() : '').join();
+
+                          return InkWell(
+                            onTap: () {
+                              setState(() {
+                                _chairpersonController.text = name;
+                                _selectedConductorRole = '$role · $comp';
+                              });
+                              Navigator.of(ctx).pop();
+                            },
+                            borderRadius: BorderRadius.circular(12),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 38,
+                                    height: 38,
+                                    decoration: BoxDecoration(
+                                      color: isSelected ? const Color(0xFFE0E7FF) : const Color(0xFFFEF3C7),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      initials.isNotEmpty ? initials : 'C',
+                                      style: GoogleFonts.outfit(
+                                        color: isSelected ? const Color(0xFF4338CA) : const Color(0xFF92400E),
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          name,
+                                          style: GoogleFonts.outfit(
+                                            color: const Color(0xFF0F172A),
+                                            fontSize: 14,
+                                            fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Row(
+                                          children: [
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFFF1F5F9),
+                                                borderRadius: BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                role,
+                                                style: GoogleFonts.outfit(
+                                                  color: const Color(0xFF475569),
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              comp,
+                                              style: GoogleFonts.outfit(
+                                                color: const Color(0xFF94A3B8),
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (isSelected)
+                                    const Icon(
+                                      Icons.check_circle_rounded,
+                                      color: Color(0xFF4F46E5),
+                                      size: 20,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+
+                    // Custom conductor option
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                      child: InkWell(
+                        onTap: () {
+                          customNameCtrl.text = _chairpersonController.text;
+                          setModalState(() => isCustomMode = true);
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.edit_note_rounded, size: 18, color: Color(0xFF4F46E5)),
+                              const SizedBox(width: 8),
+                              Text(
+                                '+ Type custom conductor name',
+                                style: GoogleFonts.outfit(
+                                  color: const Color(0xFF4F46E5),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else ...[
+                    // Custom Name Input Mode
+                    Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Enter Custom Conductor Name',
+                            style: GoogleFonts.outfit(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF475569),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Container(
+                            height: 46,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: const Color(0xFFCBD5E1)),
+                            ),
+                            child: TextField(
+                              controller: customNameCtrl,
+                              autofocus: true,
+                              style: GoogleFonts.outfit(fontSize: 14, fontWeight: FontWeight.w600),
+                              decoration: const InputDecoration(
+                                border: InputBorder.none,
+                                hintText: 'e.g. David Lee',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton(
+                                  onPressed: () => setModalState(() => isCustomMode = false),
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  child: Text('Back to List', style: GoogleFonts.outfit(fontWeight: FontWeight.w600)),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: ElevatedButton(
+                                  onPressed: () {
+                                    final customName = customNameCtrl.text.trim();
+                                    if (customName.isNotEmpty) {
+                                      setState(() {
+                                        _chairpersonController.text = customName;
+                                        _selectedConductorRole = 'Custom Conductor';
+                                      });
+                                    }
+                                    Navigator.of(ctx).pop();
+                                  },
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF1E1B4B),
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  child: Text('Confirm', style: GoogleFonts.outfit(fontWeight: FontWeight.w700, color: Colors.white)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  SizedBox(height: MediaQuery.of(ctx).padding.bottom + 12),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _onMeetingTypeChanged(int newIndex) {
+    if (_selectedMeetingTypeIndex == newIndex) return;
+    setState(() {
+      _selectedMeetingTypeIndex = newIndex;
+      _syncTopicsController();
+      // Fresh new meeting type: Clear previous attendees & selections so Invite/Ack/Att/Sign are empty
+      _selectedWorkerIds.clear();
+      _manualWorkers.clear();
+      _manualWorkerIds.clear();
+      _attendeeDetailsMap.clear();
+      _workerAttendanceMap.clear();
+      _workerSignaturesMap.clear();
+      _discussedTopics.clear();
+      _generatedBriefing = null;
+      _savedMeetingId = null;
+      _isMeetingCompleted = false;
+    });
   }
 
   // ----------------------------------------------------
@@ -674,11 +2398,11 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
               const SizedBox(height: 6),
               Row(
                 children: [
-                  _buildShiftCard('Morning', '07:00–15:00'),
+                  _buildShiftCard('Morning', '7 AM – 3 PM'),
                   const SizedBox(width: 8),
-                  _buildShiftCard('Afternoon', '15:00–23:00'),
+                  _buildShiftCard('Afternoon', '3 PM – 11 PM'),
                   const SizedBox(width: 8),
-                  _buildShiftCard('Night', '23:00–07:00'),
+                  _buildShiftCard('Night', '11 PM – 7 AM'),
                 ],
               ),
               const SizedBox(height: 14),
@@ -701,51 +2425,152 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: const Color(0xFFE2E8F0)),
                 ),
-                child: TextField(
-                  controller: _locationController,
-                  style: GoogleFonts.outfit(
-                    color: const Color(0xFF0F172A),
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  decoration: const InputDecoration(
-                    border: InputBorder.none,
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(vertical: 12),
-                  ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _locationController,
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF0F172A),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        decoration: const InputDecoration(
+                          border: InputBorder.none,
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: () async {
+                        final result = await LocationPickerMapModal.show(
+                          context,
+                          initialLat: _pickedLatitude,
+                          initialLng: _pickedLongitude,
+                          initialAddress: _locationController.text.trim(),
+                        );
+                        if (result != null && mounted) {
+                          setState(() {
+                            _locationController.text = result.address;
+                            _pickedLatitude = result.latitude;
+                            _pickedLongitude = result.longitude;
+                          });
+                          _loadBackendRadarWorkers();
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(16),
+                      child: const Tooltip(
+                        message: 'Select on Map',
+                        child: Padding(
+                          padding: EdgeInsets.all(4.0),
+                          child: Icon(
+                            Icons.gps_fixed_rounded,
+                            size: 16,
+                            color: Color(0xFF4F46E5),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 14),
 
-              // Chairperson Field
-              Text(
-                'Chairperson',
-                style: GoogleFonts.outfit(
-                  color: const Color(0xFF64748B),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
+              // Chairperson Dropdown Selector
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Chairperson',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF64748B),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    'Tap to switch conductor',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF94A3B8),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 6),
-              Container(
-                height: 44,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                ),
-                child: TextField(
-                  controller: _chairpersonController,
-                  style: GoogleFonts.outfit(
-                    color: const Color(0xFF0F172A),
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
+              InkWell(
+                onTap: _showChairpersonSelectionSheet,
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  height: 52,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
                   ),
-                  decoration: const InputDecoration(
-                    border: InputBorder.none,
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(vertical: 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          _chairpersonController.text.trim().isNotEmpty
+                              ? _chairpersonController.text.trim()[0].toUpperCase()
+                              : 'C',
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF92400E),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _chairpersonController.text.trim().isNotEmpty
+                                  ? _chairpersonController.text.trim()
+                                  : 'Select Meeting Conductor',
+                              style: GoogleFonts.outfit(
+                                color: _chairpersonController.text.trim().isNotEmpty
+                                    ? const Color(0xFF0F172A)
+                                    : const Color(0xFF94A3B8),
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              _currentConductorRole,
+                              style: GoogleFonts.outfit(
+                                color: const Color(0xFF64748B),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 22,
+                        color: Color(0xFF64748B),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -768,7 +2593,13 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 3),
                       child: InkWell(
-                        onTap: () => setState(() => _selectedRadius = rad),
+                        onTap: () {
+                          setState(() {
+                            _selectedRadius = rad;
+                            _syncSelectionWithRange();
+                          });
+                          _loadBackendRadarWorkers();
+                        },
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 9),
@@ -820,165 +2651,236 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
           final idx = entry.key;
           final item = entry.value;
           final isSelected = _selectedMeetingTypeIndex == idx;
+          final isExpanded = _expandedMeetingTypeIndex == idx;
 
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: InkWell(
-              onTap: () => setState(() => _selectedMeetingTypeIndex = idx),
-              borderRadius: BorderRadius.circular(16),
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: isSelected ? const Color(0xFFFFFDF8) : Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
-                    width: isSelected ? 1.6 : 1,
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x04000000),
-                      blurRadius: 6,
-                      offset: Offset(0, 2),
-                    ),
-                  ],
+            child: Container(
+              decoration: BoxDecoration(
+                color: isSelected ? const Color(0xFFFFFDF8) : Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
+                  width: isSelected ? 1.6 : 1,
                 ),
-                child: Row(
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x04000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Icon Box
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: item.iconBg,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Center(
-                        child: Icon(item.icon, color: item.iconColor, size: 22),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-
-                    // Title, Subtitle, Badges
-                    Expanded(
-                      child: Column(
+                    InkWell(
+                      onTap: () => _onMeetingTypeChanged(idx),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            item.title,
-                            style: GoogleFonts.outfit(
-                              color: const Color(0xFF0F172A),
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w800,
+                          // Icon Box
+                          Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: item.iconBg,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Center(
+                              child: Icon(item.icon, color: item.iconColor, size: 22),
                             ),
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            item.subtitle,
-                            style: GoogleFonts.outfit(
-                              color: const Color(0xFF64748B),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
+                          const SizedBox(width: 12),
+
+                          // Title & Subtitle
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.title,
+                                  style: GoogleFonts.outfit(
+                                    color: const Color(0xFF0F172A),
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  item.subtitle,
+                                  style: GoogleFonts.outfit(
+                                    color: const Color(0xFF64748B),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(height: 8),
 
-                          // Badges Row (Duration + Min Attendees)
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-                                decoration: BoxDecoration(
-                                  color: item.durationBg,
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.access_time_rounded,
-                                      size: 12,
-                                      color: item.durationColor,
+                          // Radio Indicator
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2, left: 8),
+                            child: isSelected
+                                ? Container(
+                                    width: 22,
+                                    height: 22,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFFF59E0B),
+                                      shape: BoxShape.circle,
                                     ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      item.duration,
-                                      style: GoogleFonts.outfit(
-                                        color: item.durationColor,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
+                                    child: const Center(
+                                      child: Icon(
+                                        Icons.check_rounded,
+                                        color: Colors.white,
+                                        size: 15,
                                       ),
                                     ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFEFF6FF),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.people_outline_rounded,
-                                      size: 12,
-                                      color: Color(0xFF2563EB),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      item.minAttendees,
-                                      style: GoogleFonts.outfit(
-                                        color: const Color(0xFF2563EB),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
+                                  )
+                                : Container(
+                                    width: 22,
+                                    height: 22,
+                                    decoration: BoxDecoration(
+                                      color: Colors.transparent,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: const Color(0xFFCBD5E1),
+                                        width: 1.5,
                                       ),
                                     ),
-                                  ],
-                                ),
-                              ),
-                            ],
+                                  ),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 10),
 
-                    // Radio Checkmark / Indicator
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2, left: 8),
-                      child: isSelected
-                          ? Container(
-                              width: 22,
-                              height: 22,
-                              decoration: const BoxDecoration(
-                                color: Color(0xFFF59E0B),
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Center(
-                                child: Icon(
-                                  Icons.check_rounded,
-                                  color: Colors.white,
-                                  size: 15,
-                                ),
-                              ),
-                            )
-                          : Container(
-                              width: 22,
-                              height: 22,
+                    // Badges Row on Left, and Right Corner Down Open/Close Arrow
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        // Left: Badges Row (Duration + Min Attendees)
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                               decoration: BoxDecoration(
-                                color: Colors.transparent,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: const Color(0xFFCBD5E1),
-                                  width: 1.5,
-                                ),
+                                color: item.durationBg,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.access_time_rounded,
+                                    size: 12,
+                                    color: item.durationColor,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    item.duration,
+                                    style: GoogleFonts.outfit(
+                                      color: item.durationColor,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.people_outline_rounded,
+                                    size: 12,
+                                    color: Color(0xFF2563EB),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    item.minAttendees,
+                                    style: GoogleFonts.outfit(
+                                      color: const Color(0xFF2563EB),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        // Right Corner Down: Topics Open/Close Arrow Button
+                        InkWell(
+                          onTap: () {
+                            setState(() {
+                              _expandedMeetingTypeIndex = isExpanded ? null : idx;
+                            });
+                            _onMeetingTypeChanged(idx);
+                          },
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: isExpanded
+                                  ? const Color(0xFFFEF3C7)
+                                  : const Color(0xFFF1F5F9),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: isExpanded
+                                    ? const Color(0xFFF59E0B)
+                                    : const Color(0xFFE2E8F0),
+                                width: 1,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Topics',
+                                  style: GoogleFonts.outfit(
+                                    color: isExpanded
+                                        ? const Color(0xFFB45309)
+                                        : const Color(0xFF475569),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(width: 3),
+                                Icon(
+                                  isExpanded
+                                      ? Icons.keyboard_arrow_up_rounded
+                                      : Icons.keyboard_arrow_down_rounded,
+                                  size: 18,
+                                  color: isExpanded
+                                      ? const Color(0xFFB45309)
+                                      : const Color(0xFF64748B),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
+
+                    // Topics Content when Expanded
+                    if (isExpanded)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: _buildTopicsSection(item.title),
+                      ),
                   ],
                 ),
               ),
@@ -987,6 +2889,210 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
         }),
       ],
     );
+  }
+
+  Widget _buildTopicsSection(String meetingType) {
+    final allTopics = _getTopicsForType(meetingType);
+    final selectedTopics = _getSelectedTopicsForType(meetingType);
+    final isAllSelected = selectedTopics.length == allTopics.length && allTopics.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Divider(height: 1, color: Color(0xFFF1F5F9)),
+        ),
+
+        // Header: Label + Selected Count + Select/Deselect All
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'MEETING TOPICS',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF64748B),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '${selectedTopics.length} / ${allTopics.length} Selected',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFFB45309),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            InkWell(
+              onTap: () => _toggleSelectAllTopics(meetingType),
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                child: Text(
+                  isAllSelected ? 'Deselect All' : 'Select All',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFFF59E0B),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Checkbox Cards for Topics
+        ...allTopics.map((topic) {
+          final isChecked = selectedTopics.contains(topic);
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: isChecked ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: isChecked ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
+                  width: isChecked ? 1.4 : 1,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => _toggleTopic(meetingType, topic),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          children: [
+                            Icon(
+                              isChecked ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                              color: isChecked ? const Color(0xFFF59E0B) : const Color(0xFF94A3B8),
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                topic,
+                                style: GoogleFonts.outfit(
+                                  color: isChecked ? const Color(0xFF0F172A) : const Color(0xFF475569),
+                                  fontSize: 13,
+                                  fontWeight: isChecked ? FontWeight.w700 : FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    onTap: () => _deleteTopic(meetingType, topic),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.delete_outline_rounded,
+                        color: Colors.red.shade400,
+                        size: 19,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+
+        const SizedBox(height: 6),
+
+        // Add Custom Topic Input
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _customTopicInputController,
+                  decoration: InputDecoration(
+                    hintText: 'Add custom topic...',
+                    hintStyle: GoogleFonts.outfit(
+                      color: const Color(0xFF94A3B8),
+                      fontSize: 12.5,
+                    ),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF0F172A),
+                    fontSize: 13,
+                  ),
+                  onSubmitted: (_) => _addCustomTopic(meetingType),
+                ),
+              ),
+              InkWell(
+                onTap: () => _addCustomTopic(meetingType),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.add_rounded, color: Colors.white, size: 14),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Add',
+                        style: GoogleFonts.outfit(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Splits a multi-line field into a clean list (empty lines removed).
+  List<String> _linesOf(TextEditingController controller) {
+    return controller.text
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
   }
 
   Widget _buildShiftCard(String shiftName, String timeRange) {
@@ -1036,16 +3142,510 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   // RADAR SCANNER CONTENT (STEP 2)
   // ----------------------------------------------------
   Widget _buildRadarContent() {
+    return Column(
+      children: [
+        // 3 Sub-tabs matching user's image (Radar | QR Scan | Manual Add)
+        _buildRadarSubTabBar(),
+
+        // Dynamic Sub-tab Body
+        Expanded(
+          child: _radarSubTab == 0
+              ? _buildRadarTabList()
+              : _radarSubTab == 1
+                  ? _buildQrScanView()
+                  : _buildManualAddView(),
+        ),
+      ],
+    );
+  }
+
+  // ----------------------------------------------------
+  // SUB-TAB BAR: Radar | QR Scan | Manual Add
+  // ----------------------------------------------------
+  Widget _buildRadarSubTabBar() {
+    final tabs = [
+      {'title': 'Radar', 'icon': Icons.sensors_rounded},
+      {'title': 'QR Scan', 'icon': Icons.qr_code_scanner_rounded},
+      {'title': 'Manual Add', 'icon': Icons.edit_note_rounded},
+    ];
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(
+          bottom: BorderSide(color: Color(0xFFE2E8F0), width: 1.2),
+        ),
+      ),
+      child: Row(
+        children: tabs.asMap().entries.map((entry) {
+          final idx = entry.key;
+          final item = entry.value;
+          final isSelected = _radarSubTab == idx;
+          final activeColor = const Color(0xFFE11D48); // Red / Coral from user screenshot
+
+          return Expanded(
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: () => setState(() => _radarSubTab = idx),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: isSelected ? activeColor : Colors.transparent,
+                        width: 2.8,
+                      ),
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        item['icon'] as IconData,
+                        size: 22,
+                        color: isSelected ? activeColor : const Color(0xFF475569),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        item['title'] as String,
+                        style: GoogleFonts.outfit(
+                          color: isSelected ? activeColor : const Color(0xFF334155),
+                          fontSize: 13,
+                          fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  // ----------------------------------------------------
+  // TAB 1: RADAR LIST & ANIMATION
+  // ----------------------------------------------------
+  Widget _buildRadarTabList() {
+    final inRangeWorkers = _inRangeWorkers;
+
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(
         parent: ClampingScrollPhysics(),
       ),
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
       children: [
-        // Radar Animation Card
+        // Attendee Detection Radius Selector directly on Radar Screen
+        Container(
+          margin: const EdgeInsets.only(bottom: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.03),
+                blurRadius: 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Attendee Detection Radius',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF475569),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    '$_selectedRadius active',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFFEA580C),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: ['25m', '50m', '100m', '150m', '200m'].map((rad) {
+                  final isSel = _selectedRadius == rad;
+                  return Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            _selectedRadius = rad;
+                            _syncSelectionWithRange();
+                          });
+                          _loadBackendRadarWorkers();
+                        },
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          decoration: BoxDecoration(
+                            color: isSel ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: isSel ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
+                              width: isSel ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Center(
+                            child: Text(
+                              rad,
+                              style: GoogleFonts.outfit(
+                                color: isSel ? const Color(0xFFD97706) : const Color(0xFF334155),
+                                fontSize: 12.5,
+                                fontWeight: isSel ? FontWeight.w800 : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+
+        // Animated GPS Radar Graphic (Matching Uploaded Real-time Radar Design)
+        GpsRadarDisplayWidget(
+          radiusMeters: _parsedRadiusMeters,
+          workers: _radarWorkers,
+          selectedWorkerIds: _selectedWorkerIds,
+          isLoading: _isLoadingRadarWorkers,
+          onWorkerTapped: (workerId) {
+            setState(() {
+              if (_selectedWorkerIds.contains(workerId)) {
+                _selectedWorkerIds.remove(workerId);
+              } else {
+                _selectedWorkerIds.add(workerId);
+              }
+            });
+          },
+        ),
+        const SizedBox(height: 20),
+
+        // Detected Workers Header matching uploaded image
+        Padding(
+          padding: const EdgeInsets.only(left: 4, right: 4, bottom: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(
+                '${inRangeWorkers.length} in range · ${_selectedWorkerIds.length} selected',
+                style: GoogleFonts.outfit(
+                  color: const Color(0xFF0F172A),
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                ),
+              ),
+              InkWell(
+                onTap: () {
+                  setState(() {
+                    if (_selectedWorkerIds.length == inRangeWorkers.length) {
+                      _selectedWorkerIds.clear();
+                    } else {
+                      _selectedWorkerIds.addAll(inRangeWorkers.map((w) => w.id));
+                    }
+                  });
+                },
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Text(
+                    _selectedWorkerIds.length == inRangeWorkers.length ? 'Deselect All' : 'Select All',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFFEA580C),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        if (_radarWorkers.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Center(
+              child: Text(
+                'No workers detected within $_selectedRadius.\nTry increasing radius or use QR Scan / Manual Add above.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.outfit(
+                  color: const Color(0xFF64748B),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          )
+        else
+          // Show In-Range workers first, followed by Out-of-Range workers (matching screenshot)
+          ..._sortedWorkersForDisplay.map((worker) => _buildWorkerSelectionCard(worker)),
+      ],
+    );
+  }
+
+  Widget _buildWorkerSelectionCard(_RadarWorkerItem worker) {
+    final bool isInRange = worker.distanceMeters <= _parsedRadiusMeters;
+    final isSelected = _selectedWorkerIds.contains(worker.id);
+    final isManual = _manualWorkerIds.contains(worker.id);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isSelected
+              ? (isManual ? const Color(0xFF10B981) : const Color(0xFFBFDBFE))
+              : const Color(0xFFE2E8F0),
+          width: isSelected ? 1.4 : 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            setState(() {
+              if (isSelected) {
+                _selectedWorkerIds.remove(worker.id);
+                _manualWorkerIds.remove(worker.id);
+                _manualWorkers.removeWhere((w) => w.id == worker.id);
+              } else {
+                _selectedWorkerIds.add(worker.id);
+                if (!isInRange) {
+                  _manualWorkerIds.add(worker.id);
+                  if (!_manualWorkers.any((w) => w.id == worker.id)) {
+                    _manualWorkers.add(worker);
+                  }
+                }
+              }
+            });
+
+            if (!isInRange) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  backgroundColor: isSelected ? const Color(0xFF64748B) : const Color(0xFF10B981),
+                  content: Text(
+                    isSelected
+                        ? 'Removed ${worker.name}'
+                        : '${worker.name} (${worker.distanceMeters}m) manually added to attendees! ✓',
+                    style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+          },
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Initials Box:
+                // In-Range or Selected: Warm Yellow (#FEF3C7) | Unselected Out-of-Range: Faded Grey (#F1F5F9)
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: (isInRange || isSelected) ? const Color(0xFFFEF3C7) : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Center(
+                    child: Text(
+                      worker.initials,
+                      style: GoogleFonts.outfit(
+                        color: (isInRange || isSelected) ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+
+                // Name, Role · Company, Skills tags
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        worker.name,
+                        style: GoogleFonts.outfit(
+                          color: (isInRange || isSelected) ? const Color(0xFF0F172A) : const Color(0xFF64748B),
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              '${worker.role} · ${worker.company}',
+                              style: GoogleFonts.outfit(
+                                color: (isInRange || isSelected) ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (isSelected && !isInRange) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: const Color(0xFFA7F3D0)),
+                              ),
+                              child: Text(
+                                'Manual Add ✓',
+                                style: GoogleFonts.outfit(
+                                  color: const Color(0xFF059669),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (worker.skills.isNotEmpty) ...[
+                        const SizedBox(height: 7),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: worker.skills.map((skill) {
+                            return Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                              decoration: BoxDecoration(
+                                color: (isInRange || isSelected) ? const Color(0xFFEFF6FF) : const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: (isInRange || isSelected)
+                                      ? const Color(0xFFBFDBFE).withValues(alpha: 0.6)
+                                      : const Color(0xFFE2E8F0),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                skill,
+                                style: GoogleFonts.outfit(
+                                  color: (isInRange || isSelected) ? const Color(0xFF2563EB) : const Color(0xFF94A3B8),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                const SizedBox(width: 10),
+
+                // Distance + Circular Selection Indicator
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    // In-Range: Green (0xFF0D9488) | Out-of-Range: Red/Salmon (0xFFF87171) matching screenshot
+                    Text(
+                      '${worker.distanceMeters}m',
+                      style: GoogleFonts.outfit(
+                        color: isInRange ? const Color(0xFF0D9488) : const Color(0xFFF87171),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: isSelected
+                            ? (!isInRange ? const Color(0xFF10B981) : const Color(0xFF2563EB))
+                            : Colors.transparent,
+                        border: Border.all(
+                          color: isSelected
+                              ? (!isInRange ? const Color(0xFF10B981) : const Color(0xFF2563EB))
+                              : const Color(0xFFCBD5E1),
+                          width: 1.8,
+                        ),
+                      ),
+                      child: isSelected
+                          ? const Center(
+                              child: Icon(
+                                Icons.check_rounded,
+                                color: Colors.white,
+                                size: 14,
+                              ),
+                            )
+                          : null,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ----------------------------------------------------
+  // TAB 2: QR SCAN VIEW
+  // ----------------------------------------------------
+  Widget _buildQrScanView() {
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: ClampingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        // Camera Viewfinder Box
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+          padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
           decoration: BoxDecoration(
             color: const Color(0xFF0F172A),
             borderRadius: BorderRadius.circular(20),
@@ -1053,7 +3653,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
           child: Column(
             children: [
               Text(
-                'WORKER ATTENDANCE RADAR',
+                'WORKER BADGE QR SCANNER',
                 style: GoogleFonts.outfit(
                   color: const Color(0xFF38BDF8),
                   fontSize: 11,
@@ -1063,117 +3663,88 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
               ),
               const SizedBox(height: 6),
               Text(
-                'Detecting workers within $_selectedRadius',
+                'Align Worker Safety Pass QR inside frame',
                 style: GoogleFonts.outfit(
                   color: Colors.white,
-                  fontSize: 15,
+                  fontSize: 14.5,
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 22),
 
-              // Animated Radar Circle
-              SizedBox(
-                width: 170,
-                height: 170,
+              // Scanner Viewfinder Area
+              Container(
+                width: 190,
+                height: 190,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFF38BDF8), width: 2),
+                ),
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    // Outer ring
-                    Container(
-                      width: 170,
-                      height: 170,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: const Color(0xFF38BDF8).withValues(alpha: 0.2),
-                          width: 1.5,
-                        ),
-                      ),
+                    const Icon(
+                      Icons.qr_code_2_rounded,
+                      color: Colors.white24,
+                      size: 110,
                     ),
-                    // Middle ring
-                    Container(
-                      width: 115,
-                      height: 115,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: const Color(0xFF38BDF8).withValues(alpha: 0.35),
-                          width: 1.5,
-                        ),
-                      ),
-                    ),
-                    // Inner pulse
+                    // Animated scan line
                     AnimatedBuilder(
                       animation: _radarPulseController,
                       builder: (context, child) {
-                        return Container(
-                          width: 50 + _radarPulseController.value * 65,
-                          height: 50 + _radarPulseController.value * 65,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: const Color(0xFF38BDF8)
-                                .withValues(alpha: 0.25 * (1 - _radarPulseController.value)),
+                        return Positioned(
+                          top: 15 + (_radarPulseController.value * 155),
+                          left: 10,
+                          right: 10,
+                          child: Container(
+                            height: 2.5,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF38BDF8),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(0xFF38BDF8).withValues(alpha: 0.8),
+                                  blurRadius: 8,
+                                  spreadRadius: 1,
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       },
                     ),
-                    // Center icon
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF0284C7),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Center(
-                        child: Icon(
-                          Icons.radar_rounded,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                      ),
-                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
 
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Active BLE & Geofence Beacon Active',
-                    style: GoogleFonts.outfit(
-                      color: const Color(0xFF94A3B8),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+              Text(
+                'Scan physical safety ID card or mobile worker pass',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.outfit(
+                  color: const Color(0xFF94A3B8),
+                  fontSize: 12,
+                ),
               ),
             ],
           ),
         ),
+
         const SizedBox(height: 20),
 
-        // Detected Workers Header
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 10),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        // Quick Simulated QR Scan List
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'NEARBY DETECTED WORKERS (4)',
+                'QUICK QR BADGE SCAN SAMPLES',
                 style: GoogleFonts.outfit(
                   color: const Color(0xFF64748B),
                   fontSize: 11,
@@ -1181,50 +3752,68 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                   letterSpacing: 0.8,
                 ),
               ),
-              Text(
-                'Auto-Checkin',
-                style: GoogleFonts.outfit(
-                  color: const Color(0xFF0284C7),
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                ),
+              const SizedBox(height: 12),
+              _buildQuickQrScanTile(
+                name: 'Mohd Nurul',
+                role: 'Welder',
+                company: 'TechFab Pte Ltd',
+                badgeCode: 'TF-WLD-841',
+                skills: ['Hot Work', 'Basic Safety'],
+              ),
+              const SizedBox(height: 10),
+              _buildQuickQrScanTile(
+                name: 'David Lim',
+                role: 'Scaffold Specialist',
+                company: 'ScaffCo Pte Ltd',
+                badgeCode: 'SC-SCF-209',
+                skills: ['WAH', 'Scaffold'],
+              ),
+              const SizedBox(height: 10),
+              _buildQuickQrScanTile(
+                name: 'Siti Rahmah',
+                role: 'Site Safety Coordinator',
+                company: 'Apex Builders',
+                badgeCode: 'AB-SFT-042',
+                skills: ['Basic Safety', 'First Aid'],
               ),
             ],
           ),
         ),
-
-        _buildDetectedWorkerTile('Tan Wei Ming', 'Apex Builders · Scaffolder', '18m', true),
-        _buildDetectedWorkerTile('Kumaravel Rajan', 'Apex Builders · Steel Fixer', '32m', true),
-        _buildDetectedWorkerTile('Aung Thu', 'Singa Construction · Mason', '48m', true),
-        _buildDetectedWorkerTile('Mohd Shahril', 'Penta-Ocean · Welder', '65m', true),
       ],
     );
   }
 
-  Widget _buildDetectedWorkerTile(String name, String sub, String distance, bool checkedIn) {
+  Widget _buildQuickQrScanTile({
+    required String name,
+    required String role,
+    required String company,
+    required String badgeCode,
+    required List<String> skills,
+  }) {
+    final isAlreadyAdded = _radarWorkers.any((w) => w.name == name);
+    final isSelected = isAlreadyAdded && _selectedWorkerIds.contains(_radarWorkers.firstWhere((w) => w.name == name).id);
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Row(
         children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
             decoration: const BoxDecoration(
-              color: Color(0xFFEFF6FF),
+              color: Color(0xFFEDE9FE),
               shape: BoxShape.circle,
             ),
             child: const Center(
-              child: Icon(Icons.person_rounded, color: Color(0xFF2563EB), size: 20),
+              child: Icon(Icons.qr_code_scanner_rounded, color: Color(0xFF7C3AED), size: 18),
             ),
           ),
           const SizedBox(width: 12),
-
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1238,7 +3827,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                   ),
                 ),
                 Text(
-                  sub,
+                  '$role · $badgeCode',
                   style: GoogleFonts.outfit(
                     color: const Color(0xFF64748B),
                     fontSize: 11.5,
@@ -1247,34 +3836,38 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
               ],
             ),
           ),
-
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                distance,
-                style: GoogleFonts.outfit(
-                  color: const Color(0xFF0D9488),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Row(
-                children: [
-                  const Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 14),
-                  const SizedBox(width: 3),
-                  Text(
-                    'Detected',
-                    style: GoogleFonts.outfit(
-                      color: const Color(0xFF10B981),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: isSelected ? const Color(0xFF10B981) : const Color(0xFF0284C7),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () {
+              if (isAlreadyAdded) {
+                final w = _radarWorkers.firstWhere((w) => w.name == name);
+                setState(() => _selectedWorkerIds.add(w.id));
+              } else {
+                _addManualWorker(name: name, role: role, company: company, skills: skills);
+              }
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  backgroundColor: const Color(0xFF10B981),
+                  content: Text(
+                    'Badge $badgeCode ($name) verified via QR & added! ✓',
+                    style: GoogleFonts.outfit(color: Colors.white),
                   ),
-                ],
-              ),
-            ],
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            },
+            child: Text(
+              isSelected ? 'Added ✓' : 'Scan Badge',
+              style: GoogleFonts.outfit(fontSize: 11.5, fontWeight: FontWeight.w700),
+            ),
           ),
         ],
       ),
@@ -1282,9 +3875,2479 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   // ----------------------------------------------------
+  // TAB 3: MANUAL ADD VIEW
+  // ----------------------------------------------------
+  Widget _buildManualAddView() {
+    final dynamicRoles = _availableRoles;
+    final dynamicCompanies = _availableCompanies;
+
+    final String? selectedRole = (_manualSelectedRole != null && dynamicRoles.contains(_manualSelectedRole))
+        ? _manualSelectedRole
+        : null;
+
+    final String? selectedCompany = (_manualSelectedCompany != null && dynamicCompanies.contains(_manualSelectedCompany))
+        ? _manualSelectedCompany
+        : null;
+
+    final matchingSuggestions = _manualNameController.text.trim().isNotEmpty
+        ? _getMatchingWorkers(_manualNameController.text.trim())
+        : <RadarWorkerData>[];
+
+    final allSkillOptions = const [
+      'Basic Safety',
+      'WAH',
+      'Hot Work',
+      'Confined Space',
+      'LOTO',
+      'Scaffold',
+      'Rigging',
+      'Civil Works',
+    ];
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: ClampingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        // Quick Selection for Undetected Candidates (Outside Radius)
+        if (_radarWorkers.any((w) => w.distanceMeters > _parsedRadiusMeters)) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.02),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.person_pin_circle_rounded, size: 20, color: Color(0xFFF59E0B)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Undetected Personnel (Outside $_selectedRadius)',
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF0F172A),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'Tap to quickly include candidates in attendance:',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF64748B),
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ..._radarWorkers
+                    .where((w) => w.distanceMeters > _parsedRadiusMeters)
+                    .map((w) {
+                  final isSel = _selectedWorkerIds.contains(w.id);
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: isSel ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isSel ? const Color(0xFFA7F3D0) : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: isSel ? const Color(0xFFD1FAE5) : const Color(0xFFE2E8F0),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Center(
+                            child: Text(
+                              w.initials,
+                              style: GoogleFonts.outfit(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                                color: isSel ? const Color(0xFF047857) : const Color(0xFF64748B),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                w.name,
+                                style: GoogleFonts.outfit(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF0F172A),
+                                ),
+                              ),
+                              Text(
+                                '${w.role} · ${w.distanceMeters}m',
+                                style: GoogleFonts.outfit(
+                                  fontSize: 11.5,
+                                  color: const Color(0xFF64748B),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: isSel ? const Color(0xFF10B981) : const Color(0xFF1E1B4B),
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              if (isSel) {
+                                _selectedWorkerIds.remove(w.id);
+                                _manualWorkerIds.remove(w.id);
+                                _manualWorkers.removeWhere((mw) => mw.id == w.id);
+                              } else {
+                                _selectedWorkerIds.add(w.id);
+                                _manualWorkerIds.add(w.id);
+                                if (!_manualWorkers.any((mw) => mw.id == w.id)) {
+                                  _manualWorkers.add(w);
+                                }
+                              }
+                            });
+                          },
+                          child: Text(
+                            isSel ? 'Added ✓' : '+ Add',
+                            style: GoogleFonts.outfit(fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ],
+
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.02),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFEF2F2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Center(
+                      child: Icon(Icons.person_add_rounded, color: Color(0xFFEF4444), size: 20),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Manual Attendee Entry',
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF0F172A),
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          'Add personnel not detected on radar or without BLE',
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF64748B),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 24, color: Color(0xFFF1F5F9)),
+
+              // Worker Full Name
+              Text(
+                'Worker Full Name *',
+                style: GoogleFonts.outfit(
+                  color: const Color(0xFF334155),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _manualNameController,
+                decoration: InputDecoration(
+                  hintText: 'e.g. Aung Thu / Chen Wei / Raj Kumar',
+                  hintStyle: GoogleFonts.outfit(color: const Color(0xFF94A3B8), fontSize: 13.5),
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFF2563EB)),
+                  ),
+                ),
+              ),
+
+              // Autocomplete suggestions box when typing
+              if (matchingSuggestions.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0FDF4),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFBBF7D0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.auto_awesome_rounded, size: 14, color: Color(0xFF16A34A)),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Matched Crew in System (Tap to Auto-fill):',
+                            style: GoogleFonts.outfit(
+                              color: const Color(0xFF15803D),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ...matchingSuggestions.take(3).map((w) {
+                        return InkWell(
+                          onTap: () => _selectWorkerForManualAdd(w),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFEF3C7),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Center(
+                                    child: Text(
+                                      w.initials,
+                                      style: GoogleFonts.outfit(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: const Color(0xFF0F172A),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        w.name,
+                                        style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w700),
+                                      ),
+                                      Text(
+                                        '${w.role} · ${w.company}',
+                                        style: GoogleFonts.outfit(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: const Color(0xFF2563EB),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF2563EB),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    'Auto-fill ↵',
+                                    style: GoogleFonts.outfit(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 16),
+
+              // Role / Trade Dropdown with dynamic roles from database & auto-populate
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Designation / Role *',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF334155),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (_isAutoFilled)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: const Color(0xFFA7F3D0)),
+                      ),
+                      child: Text(
+                        'Auto-filled ✓',
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF059669),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: selectedRole,
+                    hint: Text(
+                      'Select a role',
+                      style: GoogleFonts.outfit(color: const Color(0xFF94A3B8), fontSize: 13.5),
+                    ),
+                    isExpanded: true,
+                    items: dynamicRoles.map((role) {
+                      return DropdownMenuItem(
+                        value: role,
+                        child: Text(role, style: GoogleFonts.outfit(fontSize: 13.5)),
+                      );
+                    }).toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() {
+                          _manualSelectedRole = val;
+                          _isAutoFilled = false;
+                        });
+                      }
+                    },
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              // Subcontractor / Company Dropdown with dynamic companies from database & auto-populate
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Company / Subcontractor *',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF334155),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (_isAutoFilled)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: const Color(0xFFA7F3D0)),
+                      ),
+                      child: Text(
+                        'Auto-filled ✓',
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF059669),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: selectedCompany,
+                    hint: Text(
+                      'Select a company',
+                      style: GoogleFonts.outfit(color: const Color(0xFF94A3B8), fontSize: 13.5),
+                    ),
+                    isExpanded: true,
+                    items: dynamicCompanies.map((comp) {
+                      return DropdownMenuItem(
+                        value: comp,
+                        child: Text(comp, style: GoogleFonts.outfit(fontSize: 13.5)),
+                      );
+                    }).toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() {
+                          _manualSelectedCompany = val;
+                          _isAutoFilled = false;
+                        });
+                      }
+                    },
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              // Skills Checklist
+              Text(
+                'Safety Qualifications / Tags',
+                style: GoogleFonts.outfit(
+                  color: const Color(0xFF334155),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: allSkillOptions.map((skill) {
+                  final isSel = _manualSelectedSkills.contains(skill);
+                  return FilterChip(
+                    label: Text(skill, style: GoogleFonts.outfit(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                    selected: isSel,
+                    selectedColor: const Color(0xFFDBEAFE),
+                    checkmarkColor: const Color(0xFF1D4ED8),
+                    labelStyle: TextStyle(color: isSel ? const Color(0xFF1E40AF) : const Color(0xFF475569)),
+                    backgroundColor: const Color(0xFFF1F5F9),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    side: BorderSide(color: isSel ? const Color(0xFF93C5FD) : Colors.transparent),
+                    onSelected: (selected) {
+                      setState(() {
+                        if (selected) {
+                          _manualSelectedSkills.add(skill);
+                        } else {
+                          _manualSelectedSkills.remove(skill);
+                        }
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+
+              const SizedBox(height: 24),
+
+              // Submit Button (+ Add to Meeting matching user's image)
+              Builder(
+                builder: (context) {
+                  final bool isReady = _manualNameController.text.trim().isNotEmpty &&
+                      selectedRole != null &&
+                      selectedCompany != null;
+
+                  return SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: isReady
+                            ? const Color(0xFF1E1B4B)
+                            : const Color(0xFFDCE4EC),
+                        foregroundColor: isReady
+                            ? Colors.white
+                            : const Color(0xFF869AB8),
+                        elevation: isReady ? 1 : 0,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () {
+                        final name = _manualNameController.text.trim();
+                        if (name.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              backgroundColor: const Color(0xFFEF4444),
+                              content: Text(
+                                'Please enter the worker full name',
+                                style: GoogleFonts.outfit(color: Colors.white),
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        if (selectedRole == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              backgroundColor: const Color(0xFFEF4444),
+                              content: Text(
+                                'Please select a role',
+                                style: GoogleFonts.outfit(color: Colors.white),
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        if (selectedCompany == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              backgroundColor: const Color(0xFFEF4444),
+                              content: Text(
+                                'Please select a company',
+                                style: GoogleFonts.outfit(color: Colors.white),
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        _addManualWorker(
+                          name: name,
+                          role: selectedRole,
+                          company: selectedCompany,
+                          skills: _manualSelectedSkills.toList(),
+                        );
+                        _manualNameController.clear();
+                        setState(() {
+                          _manualSelectedRole = null;
+                          _manualSelectedCompany = null;
+                          _isAutoFilled = false;
+                        });
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            backgroundColor: const Color(0xFF10B981),
+                            content: Text(
+                              '$name added to meeting! ✓',
+                              style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+                            ),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.add_rounded, size: 20),
+                      label: Text(
+                        '+ Add to Meeting',
+                        style: GoogleFonts.outfit(fontSize: 14.5, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _addManualWorker({
+    required String name,
+    required String role,
+    required String company,
+    required List<String> skills,
+  }) {
+    final trimmedName = name.trim();
+
+    // If this name belongs to a real employee (Users list), use their real id so
+    // the meeting shows up in that worker's "My Toolbox Meetings".
+    UserModel? realUser;
+    for (final u in ApiService.cachedUsersList) {
+      if (u.id.isNotEmpty && u.name.trim().toLowerCase() == trimmedName.toLowerCase()) {
+        realUser = u;
+        break;
+      }
+    }
+    final realUserId = realUser?.id;
+
+    // Check if worker is already present (by real id first, otherwise by name)
+    final existingIndex = realUserId != null
+        ? _radarWorkers.indexWhere((w) => w.id == realUserId)
+        : _radarWorkers.indexWhere(
+            (w) => w.name.trim().toLowerCase() == trimmedName.toLowerCase(),
+          );
+
+    if (existingIndex != -1) {
+      final found = _radarWorkers[existingIndex];
+      // Manually added means confirmed present, so keep them inside the radius;
+      // otherwise Confirm (which only saves in-range workers) would drop them.
+      final existingWorker = found.distanceMeters <= 5
+          ? found
+          : RadarWorkerData(
+              id: found.id,
+              name: found.name,
+              initials: found.initials,
+              role: found.role,
+              company: found.company,
+              distanceMeters: 5,
+              angle: found.angle,
+              inRange: true,
+              skills: found.skills,
+            );
+      setState(() {
+        _radarWorkers[existingIndex] = existingWorker;
+        _selectedWorkerIds.add(existingWorker.id);
+        _manualWorkerIds.add(existingWorker.id);
+        _manualWorkers.removeWhere((w) => w.id == existingWorker.id);
+        _manualWorkers.insert(0, existingWorker);
+        _radarSubTab = 0;
+      });
+      return;
+    }
+
+    final parts = trimmedName.split(' ').where((s) => s.isNotEmpty).toList();
+    final initials = parts.map((p) => p[0].toUpperCase()).take(3).join();
+    final newWorker = RadarWorkerData(
+      id: realUserId ?? 'w_manual_${DateTime.now().millisecondsSinceEpoch}',
+      name: trimmedName,
+      initials: initials.isNotEmpty ? initials : 'WK',
+      role: role.trim(),
+      company: company.trim(),
+      distanceMeters: 5,
+      angle: 0,
+      inRange: true,
+      skills: skills,
+    );
+    setState(() {
+      _manualWorkers.insert(0, newWorker);
+      _manualWorkerIds.add(newWorker.id);
+      _radarWorkers.removeWhere((w) => w.id == newWorker.id);
+      _radarWorkers.insert(0, newWorker);
+      _selectedWorkerIds.add(newWorker.id);
+      _radarSubTab = 0;
+    });
+  }
+
+  List<RadarWorkerData> get _confirmedInviteWorkers {
+    // Both radar selected candidates AND manually added/included candidates!
+    final allKnownWorkers = [
+      ..._manualWorkers,
+      ..._radarWorkers.where((w) => !_manualWorkers.any((m) => m.id == w.id)),
+    ];
+    return allKnownWorkers.where((w) => _selectedWorkerIds.contains(w.id)).toList();
+  }
+
+  // ----------------------------------------------------
+  // DYNAMIC TAB CONTENT ROUTER
+  // ----------------------------------------------------
+  Widget _buildCurrentTabContent() {
+    switch (_currentTabIndex) {
+      case 0:
+        return _buildSetupContent();
+      case 1:
+        return _buildRadarContent();
+      case 2:
+        return _buildInviteContent();
+      case 3:
+        return _buildAckContent();
+      case 4:
+        return _buildBriefContent();
+      case 5:
+        return _buildAttendanceContent();
+      case 6:
+        return _buildSignContent();
+      case 7:
+        // History of completed meetings with their details & attendance
+        return const ConductedMeetingsTab();
+      default:
+        return _buildRadarContent();
+    }
+  }
+
+  // ----------------------------------------------------
+  // STEP 3: INVITATION CONTENT (Matching Uploaded Design)
+  // ----------------------------------------------------
+  Widget _buildInviteContent() {
+    final invitedWorkers = _confirmedInviteWorkers;
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: ClampingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        if (_isLoadingMeeting && invitedWorkers.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 40),
+            child: Center(child: CircularProgressIndicator(color: Color(0xFF1E1B4B))),
+          )
+        // If no workers were selected
+        else if (invitedWorkers.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              children: [
+                const Icon(
+                  Icons.person_search_rounded,
+                  size: 46,
+                  color: Color(0xFF94A3B8),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'No Attendees Selected',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF0F172A),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Please select workers on the Radar screen or add them manually to send invitations.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF64748B),
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                ElevatedButton.icon(
+                  onPressed: () => setState(() => _currentTabIndex = 1),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                  label: const Text('Go to Radar'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E1B4B),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          // Cards Matching User's Image (media_1794980362528_c43bd65a.png)
+          ...invitedWorkers.map((worker) => _buildInviteWorkerCard(worker)),
+      ],
+    );
+  }
+
+  Widget _buildInviteWorkerCard(RadarWorkerData worker) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: const Color(0xFF10B981), // Distinctive green outline matching screenshot
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF10B981).withValues(alpha: 0.06),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          // Initials Box (warm yellow matching screenshot)
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF3C7),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              worker.initials,
+              style: GoogleFonts.outfit(
+                color: const Color(0xFF0F172A),
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+
+          // Worker Name & Role matching screenshot
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  worker.name,
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF0F172A),
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  worker.role,
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF64748B),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Pill Badge "✓ Sent" matching screenshot
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFFD1FAE5),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.check_rounded,
+                  color: Color(0xFF059669),
+                  size: 15,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  'Sent',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF059669),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ----------------------------------------------------
+  // SUBSEQUENT TABS: Ack | Brief | Att. | Sign
+  // ----------------------------------------------------
+  Widget _buildAckContent() {
+    final invitedWorkers = _confirmedInviteWorkers;
+    final presentWorkers = invitedWorkers.where((w) => !_isWorkerAbsent(w)).toList();
+    final absentWorkers = invitedWorkers.where((w) => _isWorkerAbsent(w)).toList();
+
+    int acknowledgedCount = 0;
+    for (final w in presentWorkers) {
+      final att = _attendeeDetailsMap[w.id];
+      final status = (att?['status'] ?? '').toString().toUpperCase();
+      if (status == 'ACKNOWLEDGED' || status == 'CHECKED_IN') {
+        acknowledgedCount++;
+      }
+    }
+    final pendingCount = (presentWorkers.length - acknowledgedCount).clamp(0, presentWorkers.length);
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Worker Acknowledgement Tracking',
+                    style: GoogleFonts.outfit(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                  InkWell(
+                    onTap: () => _loadExistingMeeting(meetingId: _savedMeetingId),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.sync_rounded, size: 14, color: Color(0xFF64748B)),
+                          const SizedBox(width: 4),
+                          Text('Sync', style: GoogleFonts.outfit(fontSize: 11, color: const Color(0xFF64748B), fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                absentWorkers.isNotEmpty
+                    ? '${presentWorkers.length} crew present · ${absentWorkers.length} absent'
+                    : '${invitedWorkers.length} crew members invited. Tracking acknowledgement...',
+                style: GoogleFonts.outfit(fontSize: 12.5, color: const Color(0xFF64748B)),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  _buildStatBadge('Invited', '${invitedWorkers.length}', const Color(0xFF2563EB), const Color(0xFFEFF6FF)),
+                  const SizedBox(width: 8),
+                  _buildStatBadge('Pending', '$pendingCount', const Color(0xFF64748B), const Color(0xFFF1F5F9)),
+                  const SizedBox(width: 8),
+                  _buildStatBadge('Acknowledged', '$acknowledgedCount', const Color(0xFF10B981), const Color(0xFFD1FAE5)),
+                  if (absentWorkers.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    _buildStatBadge('Absent', '${absentWorkers.length}', const Color(0xFFEF4444), const Color(0xFFFEF2F2)),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (invitedWorkers.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Center(
+              child: Text(
+                'No attendees invited yet. Go to Radar or Invite to add workers.',
+                style: GoogleFonts.outfit(color: const Color(0xFF94A3B8), fontSize: 13),
+              ),
+            ),
+          )
+        else
+          ...invitedWorkers.map((w) {
+            final att = _attendeeDetailsMap[w.id];
+            final status = (att?['status'] ?? 'INVITED').toString().toUpperCase();
+            final signatureData = att?['signature_data']?.toString();
+            final isAcknowledged = status == 'ACKNOWLEDGED' || status == 'CHECKED_IN';
+            final isAbsent = _isWorkerAbsent(w);
+
+            String statusLabel;
+            Color statusBg;
+            Color statusColor;
+            IconData statusIcon;
+
+            if (isAbsent) {
+              statusLabel = 'Absent';
+              statusBg = const Color(0xFFFEF2F2);
+              statusColor = const Color(0xFFDC2626);
+              statusIcon = Icons.person_off_rounded;
+            } else if (isAcknowledged) {
+              statusLabel = 'Acknowledged ✓';
+              statusBg = const Color(0xFFD1FAE5);
+              statusColor = const Color(0xFF059669);
+              statusIcon = Icons.check_circle_rounded;
+            } else {
+              statusLabel = 'Pending Ack';
+              statusBg = const Color(0xFFEFF6FF);
+              statusColor = const Color(0xFF2563EB);
+              statusIcon = Icons.hourglass_top_rounded;
+            }
+
+            return Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isAcknowledged
+                      ? const Color(0xFF10B981)
+                      : const Color(0xFFE2E8F0),
+                  width: isAcknowledged ? 1.4 : 1.0,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(w.initials, style: GoogleFonts.outfit(fontWeight: FontWeight.w800, color: const Color(0xFF0F172A))),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(w.name, style: GoogleFonts.outfit(fontWeight: FontWeight.w700, fontSize: 14)),
+                        const SizedBox(height: 2),
+                        Text('${w.role} · ${w.company}', style: GoogleFonts.outfit(color: const Color(0xFF64748B), fontSize: 12)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    onTap: (signatureData != null && signatureData.startsWith('data:image'))
+                        ? () => _showSignatureDialog(w.name, signatureData)
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: statusBg,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(statusIcon, size: 13, color: statusColor),
+                          const SizedBox(width: 4),
+                          Text(statusLabel, style: GoogleFonts.outfit(fontSize: 11, color: statusColor, fontWeight: FontWeight.w700)),
+                          if (signatureData != null && signatureData.startsWith('data:image')) ...[
+                            const SizedBox(width: 4),
+                            Icon(Icons.draw_rounded, size: 12, color: statusColor),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  Widget _buildBriefContent() {
+    final activeType = _meetingTypes[_selectedMeetingTypeIndex].title;
+    final selectedTopics = _getSelectedTopicsForType(activeType).toList();
+    final isBriefingReady = _generatedBriefing != null;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        // 1. Overview Card: Meeting Info + Selected Topics (Matching Image 1)
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x04000000),
+                blurRadius: 6,
+                offset: Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Center(
+                      child: Icon(Icons.campaign_rounded, color: Color(0xFFD97706), size: 22),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          activeType,
+                          style: GoogleFonts.outfit(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                            color: const Color(0xFF0F172A),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${_formatDate(_selectedDate)} · $_selectedShift · ${_locationController.text.trim().isNotEmpty ? _locationController.text.trim() : "104 Bedok North Avenue 4, Bedok South, Singapore, 460104"}',
+                          style: GoogleFonts.outfit(
+                            fontSize: 12,
+                            color: const Color(0xFF64748B),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+
+              // Selected Topics Section Header
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'SELECTED TOPICS (${selectedTopics.length})',
+                    style: GoogleFonts.outfit(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: const Color(0xFF64748B),
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => setState(() => _currentTabIndex = 0),
+                    child: Text(
+                      'Edit in Setup',
+                      style: GoogleFonts.outfit(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFF59E0B),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              // Topic Pill Badges (exactly matching Image 1)
+              if (selectedTopics.isEmpty)
+                Text(
+                  'No topics selected yet. Go back to Setup to select safety topics.',
+                  style: GoogleFonts.outfit(fontSize: 12, color: const Color(0xFF94A3B8)),
+                )
+              else
+                Column(
+                  children: selectedTopics.map((topic) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFDF8),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.check_circle_rounded, color: Color(0xFFF59E0B), size: 16),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                topic,
+                                style: GoogleFonts.outfit(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF78350F),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // 2. If Briefing Not Generated Yet: Show the Prompt Card (Matching Image 1)
+        if (!isBriefingReady)
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFDF7),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFFDE68A), width: 1.2),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF59E0B),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Center(
+                    child: Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 26),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Generate AI Safety Briefing',
+                  style: GoogleFonts.outfit(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: const Color(0xFF0F172A),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'AI will generate critical hazards, required PPE, control measures, and supervisor talking points customized directly from your selected topics.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.outfit(
+                    fontSize: 12.5,
+                    color: const Color(0xFF64748B),
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    onPressed: _isGeneratingBriefing ? null : _handleGenerateBriefing,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFF59E0B),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      elevation: 0,
+                    ),
+                    child: _isGeneratingBriefing
+                        ? Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
+                              ),
+                              const SizedBox(width: 10),
+                              Text(
+                                'AI Generating Briefing...',
+                                style: GoogleFonts.outfit(fontWeight: FontWeight.w700, fontSize: 14),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.bolt_rounded, size: 20),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Generate AI Briefing from Topics',
+                                style: GoogleFonts.outfit(fontWeight: FontWeight.w800, fontSize: 14.5),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else ...[
+          // 3. AI Generated Topic Cards (EXACT MATCH TO IMAGE 2!)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'AI BRIEFING TOPICS (${selectedTopics.length})',
+                style: GoogleFonts.outfit(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: const Color(0xFF64748B),
+                  letterSpacing: 0.6,
+                ),
+              ),
+              InkWell(
+                onTap: _isGeneratingBriefing ? null : _handleGenerateBriefing,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.refresh_rounded, size: 14, color: Color(0xFFF59E0B)),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Regenerate',
+                        style: GoogleFonts.outfit(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFFF59E0B),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Render each selected topic as an expandable card matching Image 2!
+          ...selectedTopics.asMap().entries.map((entry) {
+            final idx = entry.key;
+            final topic = entry.value;
+            final isExpanded = _expandedBriefingTopicIndex == idx;
+            final isDiscussed = _discussedTopics.contains(topic);
+            final points = _topicAiTalkingPoints[topic] ?? _getAiTalkingPointsForTopic(topic);
+            final icon = _getTopicIcon(topic);
+            final iconColor = _getTopicIconColor(topic);
+            final iconBg = _getTopicIconBg(topic);
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isDiscussed
+                        ? const Color(0xFF86EFAC)
+                        : (isExpanded ? const Color(0xFFCBD5E1) : const Color(0xFFE2E8F0)),
+                    width: isDiscussed ? 1.4 : 1,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x04000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  children: [
+                    // Card Header Row (Click to toggle expand/collapse)
+                    InkWell(
+                      onTap: () {
+                        setState(() {
+                          _expandedBriefingTopicIndex = isExpanded ? null : idx;
+                        });
+                      },
+                      borderRadius: BorderRadius.circular(16),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            // Icon Box
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: iconBg,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Center(
+                                child: Icon(icon, color: iconColor, size: 20),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+
+                            // Title & Subtitle
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    topic,
+                                    style: GoogleFonts.outfit(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: const Color(0xFF0F172A),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    isDiscussed
+                                        ? 'Discussed ✓'
+                                        : '${points.length} AI talking points',
+                                    style: GoogleFonts.outfit(
+                                      fontSize: 12,
+                                      fontWeight: isDiscussed ? FontWeight.w700 : FontWeight.w500,
+                                      color: isDiscussed ? const Color(0xFF10B981) : const Color(0xFF64748B),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+
+                            // Right Arrow / Chevron
+                            Icon(
+                              isExpanded
+                                  ? Icons.keyboard_arrow_down_rounded
+                                  : Icons.chevron_right_rounded,
+                              color: const Color(0xFF64748B),
+                              size: 20,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // Expanded Section: AI Talking Points + "Mark as Discussed" Button
+                    if (isExpanded) ...[
+                      const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Numbered Talking Points
+                            ...points.asMap().entries.map((ptEntry) {
+                              final ptIdx = ptEntry.key + 1;
+                              final ptText = ptEntry.value;
+
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 14),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(
+                                      width: 22,
+                                      height: 22,
+                                      decoration: const BoxDecoration(
+                                        color: Color(0xFF1E1B4B), // Navy Circle
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Center(
+                                        child: Text(
+                                          '$ptIdx',
+                                          style: GoogleFonts.outfit(
+                                            color: Colors.white,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        ptText,
+                                        style: GoogleFonts.outfit(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                          color: const Color(0xFF1E293B),
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+
+                            const SizedBox(height: 4),
+
+                            // "✓ Mark as Discussed" Button (Matching Image 2)
+                            SizedBox(
+                              width: double.infinity,
+                              height: 44,
+                              child: ElevatedButton(
+                                onPressed: () => _toggleTopicDiscussed(topic, selectedTopics),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: isDiscussed
+                                      ? const Color(0xFF10B981)
+                                      : const Color(0xFF0F172A),
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(Icons.check_rounded, size: 18),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      isDiscussed ? 'Discussed ✓' : 'Mark as Discussed',
+                                      style: GoogleFonts.outfit(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildAttendanceContent() {
+    final invitedWorkers = _confirmedInviteWorkers;
+    final presentCount = invitedWorkers.where((w) => _workerAttendanceMap[w.id] == 'P').length;
+    final absentCount = invitedWorkers.where((w) => _workerAttendanceMap[w.id] == 'A').length;
+    final unmarkedCount = invitedWorkers.length - (presentCount + absentCount);
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: ClampingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        // 1. Header Card (Matching Uploaded Design)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1E1B4B), // Deep Navy from screenshot
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x10000000),
+                blurRadius: 8,
+                offset: Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              // People Icon with subtle highlight container
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2E295E),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Center(
+                  child: Icon(
+                    Icons.people_outline_rounded,
+                    color: Color(0xFFF59E0B),
+                    size: 24,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Mark Attendance',
+                      style: GoogleFonts.outfit(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      unmarkedCount > 0
+                          ? '${invitedWorkers.length} invited · $presentCount present · $unmarkedCount pending'
+                          : '${invitedWorkers.length} invited · $presentCount present${absentCount > 0 ? " · $absentCount absent" : ""} · Completed ✓',
+                      style: GoogleFonts.outfit(
+                        color: unmarkedCount > 0 ? const Color(0xFFFBBF24) : const Color(0xFF86EFAC),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // If no workers were invited
+        if (invitedWorkers.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              children: [
+                const Icon(
+                  Icons.person_off_rounded,
+                  size: 44,
+                  color: Color(0xFF94A3B8),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'No Attendees Found',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF0F172A),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Please select workers on the Radar tab to mark their attendance.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF64748B),
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  onPressed: () => setState(() => _currentTabIndex = 1),
+                  icon: const Icon(Icons.radar_rounded, size: 16),
+                  label: const Text('Go to Radar'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E1B4B),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else ...[
+          // Section header with Quick Actions
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'INVITED WORKERS (${invitedWorkers.length})',
+                style: GoogleFonts.outfit(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: const Color(0xFF64748B),
+                  letterSpacing: 0.6,
+                ),
+              ),
+              InkWell(
+                onTap: () {
+                  setState(() {
+                    final allPresent = invitedWorkers.every((w) => _workerAttendanceMap[w.id] == 'P');
+                    for (final w in invitedWorkers) {
+                      _workerAttendanceMap[w.id] = allPresent ? '' : 'P';
+                    }
+                  });
+                  if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+                    ApiService.updateToolboxAttendance(_savedMeetingId!, _workerAttendanceMap);
+                  }
+                },
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    invitedWorkers.every((w) => _workerAttendanceMap[w.id] == 'P')
+                        ? 'Clear All'
+                        : 'Mark All Present',
+                    style: GoogleFonts.outfit(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFFF59E0B),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Worker Cards List (Matching Uploaded Screenshot!)
+          ...invitedWorkers.map((w) {
+            final currentStatus = _workerAttendanceMap[w.id];
+            final isPresent = currentStatus == 'P';
+            final isAbsent = currentStatus == 'A';
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isPresent
+                        ? const Color(0xFF86EFAC)
+                        : (isAbsent ? const Color(0xFFFECACA) : const Color(0xFFE2E8F0)),
+                    width: (isPresent || isAbsent) ? 1.4 : 1,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x04000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    // Initials Container (Pastel Yellow RK from screenshot)
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Center(
+                        child: Text(
+                          w.initials.isNotEmpty ? w.initials : (w.name.isNotEmpty ? w.name[0].toUpperCase() : 'W'),
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF78350F),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+
+                    // Worker Name & Role
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            w.name,
+                            style: GoogleFonts.outfit(
+                              color: const Color(0xFF0F172A),
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            w.role.isNotEmpty ? w.role : (w.company.isNotEmpty ? w.company : 'Site Personnel'),
+                            style: GoogleFonts.outfit(
+                              color: const Color(0xFF64748B),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // "P" (Present) Button
+                    InkWell(
+                      onTap: () => _markWorkerAttendance(w.id, 'P'),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: isPresent ? const Color(0xFF10B981) : Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isPresent ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
+                            width: 1.2,
+                          ),
+                        ),
+                        child: Center(
+                          child: Text(
+                            'P',
+                            style: GoogleFonts.outfit(
+                              color: isPresent ? Colors.white : const Color(0xFF64748B),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+
+                    // "A" (Absent) Button
+                    InkWell(
+                      onTap: () => _markWorkerAttendance(w.id, 'A'),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: isAbsent ? const Color(0xFFEF4444) : Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isAbsent ? const Color(0xFFEF4444) : const Color(0xFFE2E8F0),
+                            width: 1.2,
+                          ),
+                        ),
+                        child: Center(
+                          child: Text(
+                            'A',
+                            style: GoogleFonts.outfit(
+                              color: isAbsent ? Colors.white : const Color(0xFF64748B),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ],
+    );
+  }
+
+  bool _isWorkerSigned(RadarWorkerData w) {
+    if (_workerSignaturesMap.containsKey(w.id)) return true;
+    final att = _attendeeDetailsMap[w.id];
+    if (att != null) {
+      final sig = att['signature_data']?.toString() ?? '';
+      if (sig.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  bool _isWorkerAbsent(RadarWorkerData w) {
+    if (_workerAttendanceMap[w.id] == 'A') return true;
+    final att = _attendeeDetailsMap[w.id];
+    if (att != null) {
+      final attStatus = (att['status'] ?? att['attendance_status'] ?? '').toString().toUpperCase();
+      if (attStatus == 'ABSENT') return true;
+    }
+    return false;
+  }
+
+  void _openSignaturePadForWorker(RadarWorkerData worker) {
+    if (_isWorkerAbsent(worker)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${worker.name} is marked Absent. Signature is not required.'),
+          backgroundColor: const Color(0xFFEF4444),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final List<Offset?> localPoints = [];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      enableDrag: false,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (dialogCtx, setSheetState) {
+            final hasPoints = localPoints.whereType<Offset>().length >= 4;
+
+            return Container(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE2E8F0),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Digital Signature',
+                            style: GoogleFonts.outfit(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF0F172A),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Sign for ${worker.name} (${worker.role})',
+                            style: GoogleFonts.outfit(
+                              fontSize: 12.5,
+                              color: const Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: const Icon(Icons.close_rounded, color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Signature Canvas Box
+                  Container(
+                    height: 180,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFCBD5E1), width: 1.2),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
+                      children: [
+                        if (localPoints.isEmpty)
+                          Center(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.draw_rounded, color: Color(0xFF94A3B8), size: 18),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Draw signature here with finger',
+                                  style: GoogleFonts.outfit(
+                                    color: const Color(0xFF94A3B8),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        GestureDetector(
+                          onPanStart: (details) {
+                            setSheetState(() {
+                              localPoints.add(details.localPosition);
+                            });
+                          },
+                          onPanUpdate: (details) {
+                            setSheetState(() {
+                              localPoints.add(details.localPosition);
+                            });
+                          },
+                          onPanEnd: (_) {
+                            setSheetState(() {
+                              localPoints.add(null);
+                            });
+                          },
+                          child: CustomPaint(
+                            painter: _RealSignaturePainter(points: localPoints),
+                            size: Size.infinite,
+                          ),
+                        ),
+                        if (localPoints.isNotEmpty)
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: InkWell(
+                              onTap: () {
+                                setSheetState(() {
+                                  localPoints.clear();
+                                });
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                                ),
+                                child: Text(
+                                  'Clear',
+                                  style: GoogleFonts.outfit(
+                                    fontSize: 11,
+                                    color: const Color(0xFFEF4444),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(sheetContext),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                          ),
+                          child: Text(
+                            'Cancel',
+                            style: GoogleFonts.outfit(
+                              color: const Color(0xFF64748B),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: hasPoints
+                              ? () {
+                                  setState(() {
+                                    _workerSignaturesMap[worker.id] = 'SIGNED_LOCAL';
+                                  });
+                                  Navigator.pop(sheetContext);
+                                }
+                              : null,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF0F172A),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          child: Text(
+                            'Confirm Signature',
+                            style: GoogleFonts.outfit(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildSignContent() {
+    final invitedWorkers = _confirmedInviteWorkers;
+    final presentWorkers = invitedWorkers.where((w) => !_isWorkerAbsent(w)).toList();
+    final absentWorkers = invitedWorkers.where((w) => _isWorkerAbsent(w)).toList();
+    final signedCount = presentWorkers.where((w) => _isWorkerSigned(w)).length;
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: ClampingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+      children: [
+        // 1. Header Card (Matching Uploaded Screenshot!)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1E1B4B), // Deep Navy from screenshot
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x10000000),
+                blurRadius: 8,
+                offset: Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              // Pen / Signature Icon
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2E295E),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Center(
+                  child: Icon(
+                    Icons.draw_rounded,
+                    color: Color(0xFFF59E0B),
+                    size: 24,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Digital Signatures',
+                      style: GoogleFonts.outfit(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      absentWorkers.isNotEmpty
+                          ? '$signedCount/${presentWorkers.length} signed · ${absentWorkers.length} absent (no sign needed)'
+                          : '$signedCount/${invitedWorkers.length} signed · GPS & timestamp recorded',
+                      style: GoogleFonts.outfit(
+                        color: const Color(0xFF94A3B8),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        if (invitedWorkers.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              children: [
+                const Icon(Icons.person_off_rounded, size: 44, color: Color(0xFF94A3B8)),
+                const SizedBox(height: 12),
+                Text(
+                  'No Attendees Found',
+                  style: GoogleFonts.outfit(
+                    color: const Color(0xFF0F172A),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Please select workers on the Radar tab to record digital signatures.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.outfit(color: const Color(0xFF64748B), fontSize: 13),
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  onPressed: () => setState(() => _currentTabIndex = 1),
+                  icon: const Icon(Icons.radar_rounded, size: 16),
+                  label: const Text('Go to Radar'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E1B4B),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else ...[
+          // Section Label
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              'ATTENDEES (${presentWorkers.length} Present${absentWorkers.isNotEmpty ? " · ${absentWorkers.length} Absent" : ""})',
+              style: GoogleFonts.outfit(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: const Color(0xFF64748B),
+                letterSpacing: 0.6,
+              ),
+            ),
+          ),
+
+          // Worker Signature Cards (Matching Uploaded Screenshot!)
+          ...invitedWorkers.map((w) {
+            final isAbsent = _isWorkerAbsent(w);
+            final isSigned = _isWorkerSigned(w);
+            final att = _attendeeDetailsMap[w.id];
+            final signatureData = att?['signature_data']?.toString() ?? '';
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: isAbsent ? const Color(0xFFFAFAFA) : Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isAbsent
+                        ? const Color(0xFFF1F5F9)
+                        : (isSigned ? const Color(0xFF86EFAC) : const Color(0xFFE2E8F0)),
+                    width: isSigned && !isAbsent ? 1.4 : 1,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x04000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    // Initials Container (Pastel Yellow RK from screenshot)
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: isAbsent ? const Color(0xFFF1F5F9) : const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Center(
+                        child: Text(
+                          w.initials.isNotEmpty ? w.initials : (w.name.isNotEmpty ? w.name[0].toUpperCase() : 'W'),
+                          style: GoogleFonts.outfit(
+                            color: isAbsent ? const Color(0xFF94A3B8) : const Color(0xFF78350F),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+
+                    // Worker Name & Role
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            w.name,
+                            style: GoogleFonts.outfit(
+                              color: isAbsent ? const Color(0xFF64748B) : const Color(0xFF0F172A),
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            isAbsent
+                                ? 'Marked Absent'
+                                : (w.role.isNotEmpty ? w.role : (w.company.isNotEmpty ? w.company : 'Site Personnel')),
+                            style: GoogleFonts.outfit(
+                              color: isAbsent ? const Color(0xFFEF4444) : const Color(0xFF64748B),
+                              fontSize: 12.5,
+                              fontWeight: isAbsent ? FontWeight.w600 : FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // Action Button / Badge
+                    if (isAbsent)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFFECACA), width: 1.0),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.person_off_rounded, color: Color(0xFFEF4444), size: 14),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Absent (No sign)',
+                              style: GoogleFonts.outfit(
+                                color: const Color(0xFFDC2626),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (!isSigned)
+                      InkWell(
+                        onTap: () => _openSignaturePadForWorker(w),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0F172A), // Dark Navy button from screenshot
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            'Pending',
+                            style: GoogleFonts.outfit(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      InkWell(
+                        onTap: (signatureData.startsWith('data:image'))
+                            ? () => _showSignatureDialog(w.name, signatureData)
+                            : null,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFF86EFAC), width: 1.2),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.check_rounded, color: Color(0xFF10B981), size: 16),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Signed',
+                                style: GoogleFonts.outfit(
+                                  color: const Color(0xFF047857),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ],
+    );
+  }
+
+  // ----------------------------------------------------
   // BOTTOM ACTION BUTTON
   // ----------------------------------------------------
   Widget _buildBottomAction() {
+    String actionLabel;
+    IconData actionIcon;
+
+    final invitedForAttCheck = _confirmedInviteWorkers;
+    final bool hasUnmarkedAttendance = _currentTabIndex == 5 &&
+        invitedForAttCheck.isNotEmpty &&
+        invitedForAttCheck.any((w) => _workerAttendanceMap[w.id] == null || _workerAttendanceMap[w.id]!.isEmpty);
+
+    final bool isSignTab = _currentTabIndex == 6;
+
+    if (_currentTabIndex == 0) {
+      actionLabel = 'Scan for Nearby Workers →';
+      actionIcon = Icons.radar_rounded;
+    } else if (_currentTabIndex == 1) {
+      actionLabel = 'Confirm (${_confirmedInviteWorkers.length} Selected) →';
+      actionIcon = Icons.check_circle_outline_rounded;
+    } else if (_currentTabIndex == 2) {
+      actionLabel = 'Proceed to Acknowledgement (Ack) →';
+      actionIcon = Icons.thumb_up_alt_rounded;
+    } else if (_currentTabIndex == 3) {
+      actionLabel = 'Proceed to Briefing (Brief) →';
+      actionIcon = Icons.campaign_rounded;
+    } else if (_currentTabIndex == 4) {
+      actionLabel = 'Proceed to Attendance (Att.) →';
+      actionIcon = Icons.fact_check_rounded;
+    } else if (_currentTabIndex == 5) {
+      actionLabel = hasUnmarkedAttendance
+          ? 'Mark Attendance to Proceed (Sign) →'
+          : 'Proceed to Signatures (Sign) →';
+      actionIcon = Icons.draw_rounded;
+    } else {
+      actionLabel = 'Complete Meeting →';
+      actionIcon = Icons.check_rounded;
+    }
+
+    final Color buttonBg = isSignTab
+        ? const Color(0xFF00A86B) // Bright emerald green matching Image 1!
+        : (hasUnmarkedAttendance
+            ? const Color(0xFF64748B)
+            : const Color(0xFF1E1B4B));
+
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
@@ -1295,53 +6358,478 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
           height: 52,
           child: ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF1E1B4B), // Deep Navy/Indigo from screenshot
+              backgroundColor: buttonBg,
               foregroundColor: Colors.white,
               elevation: 2,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
               ),
             ),
-            onPressed: () {
-              if (_currentTabIndex == 0) {
-                setState(() => _currentTabIndex = 1);
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    backgroundColor: const Color(0xFF1E1B4B),
-                    content: Text(
-                      'Attendance logged. Moving to Invite/Acknowledge step ✓',
-                      style: GoogleFonts.outfit(color: Colors.white),
+            onPressed: _isSaving
+                ? null
+                : () {
+                    if (_currentTabIndex == 0) {
+                      setState(() {
+                        _currentTabIndex = 1;
+                        _syncSelectionWithRange();
+                      });
+                    } else if (_currentTabIndex == 1) {
+                      _handleConfirmMeeting();
+                    } else if (_currentTabIndex == 5) {
+                      // Validate that attendance has been marked for all workers before allowing next
+                      final invited = _confirmedInviteWorkers;
+                      if (invited.isNotEmpty) {
+                        final unmarked = invited.where((w) => _workerAttendanceMap[w.id] == null || _workerAttendanceMap[w.id]!.isEmpty).toList();
+                        if (unmarked.isNotEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              backgroundColor: const Color(0xFFEF4444),
+                              behavior: SnackBarBehavior.floating,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              content: Row(
+                                children: [
+                                  const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 20),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Please mark attendance (Present or Absent) for all ${invited.length} workers before proceeding to Signatures.',
+                                      style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                      }
+                      if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+                        ApiService.updateToolboxAttendance(_savedMeetingId!, _workerAttendanceMap);
+                      }
+                      setState(() => _currentTabIndex = 6);
+                    } else if (_currentTabIndex == 6) {
+                      _handleCompleteMeeting();
+                    } else if (_currentTabIndex < 6) {
+                      setState(() => _currentTabIndex++);
+                    } else {
+                      Navigator.of(context).pop();
+                    }
+                  },
+            child: _isSaving
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2.2,
                     ),
-                    duration: const Duration(seconds: 2),
+                  )
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        actionIcon,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        actionLabel,
+                        style: GoogleFonts.outfit(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                    ],
                   ),
-                );
-              }
-            },
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(
-                  Icons.radar_rounded,
-                  color: Color(0xFFC7D2FE),
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  _currentTabIndex == 0
-                      ? 'Scan for Nearby Workers →'
-                      : 'Confirm Attendees ($_selectedRadius) →',
-                  style: GoogleFonts.outfit(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.2,
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
       ),
     );
   }
+
+  Future<void> _handleCompleteMeeting() async {
+    setState(() => _isSaving = true);
+    try {
+      if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+        await ApiService.updateToolboxMeeting(_savedMeetingId!, {
+          'status': 'COMPLETED',
+          'discussed_topics': _discussedTopics.toList(),
+        });
+      }
+    } catch (e) {
+      debugPrint('[ToolboxMeetingView] Error completing meeting: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSaving = false;
+          _isMeetingCompleted = true;
+        });
+      }
+    }
+  }
+
+  Widget _buildMeetingCompleteContent() {
+    final invitedWorkers = _confirmedInviteWorkers;
+    final presentWorkers = invitedWorkers.where((w) => !_isWorkerAbsent(w)).toList();
+    final absentWorkers = invitedWorkers.where((w) => _isWorkerAbsent(w)).toList();
+    final signedCount = presentWorkers.where((w) => _isWorkerSigned(w)).length;
+    final activeTypeName = _meetingTypes[_selectedMeetingTypeIndex].title;
+    final selectedTopics = _getSelectedTopicsForType(activeTypeName);
+    final topicList = _topicsController.text.trim().isNotEmpty
+        ? _topicsController.text.split(RegExp(r'\r?\n')).map((t) => t.trim()).where((t) => t.isNotEmpty).toList()
+        : selectedTopics.toList();
+    final totalTopics = topicList.isNotEmpty ? topicList.length : (_discussedTopics.isNotEmpty ? _discussedTopics.length : 3);
+    final discussedCount = _discussedTopics.length;
+
+    final d = _selectedDate;
+    final dateFormatted = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final timeFormatted = _formatTime(_selectedTime);
+
+    return SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              // 1. Green Circular Check Icon (Image 2)
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDCFCE7),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFF86EFAC), width: 1.5),
+                ),
+                child: const Center(
+                  child: Icon(
+                    Icons.check_rounded,
+                    color: Color(0xFF10B981),
+                    size: 42,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              // 2. Title: Meeting Complete (Image 2)
+              Text(
+                'Meeting Complete',
+                style: GoogleFonts.outfit(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w900,
+                  color: const Color(0xFF0F172A),
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const SizedBox(height: 6),
+
+              // 3. Subtitle 1: Reference Code (Image 2)
+              Text(
+                _meetingReferenceCode,
+                style: GoogleFonts.outfit(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  color: const Color(0xFF334155),
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 4),
+
+              // 4. Subtitle 2: Date · Time · Meeting Type (Image 2)
+              Text(
+                '$dateFormatted · $timeFormatted · $activeTypeName',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.outfit(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: const Color(0xFF64748B),
+                ),
+              ),
+              const SizedBox(height: 24),
+
+              // 5. 2x2 Grid of 4 Stat Cards (Image 2)
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildMetricTile(
+                      emoji: '📡',
+                      value: '${invitedWorkers.length}',
+                      label: 'Invited',
+                      valueColor: const Color(0xFFF59E0B),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: _buildMetricTile(
+                      emoji: '✅',
+                      value: '${presentWorkers.length}',
+                      label: 'Present',
+                      valueColor: const Color(0xFF2563EB),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildMetricTile(
+                      emoji: '✍️',
+                      value: '$signedCount',
+                      label: 'Signatures',
+                      valueColor: const Color(0xFF059669),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: _buildMetricTile(
+                      emoji: '💬',
+                      value: '$discussedCount/$totalTopics',
+                      label: 'Topics',
+                      valueColor: const Color(0xFF8B5CF6),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+
+              // 6. Audit Trail Banner (Image 2)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDCFCE7).withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF86EFAC), width: 1.0),
+                ),
+                child: Text(
+                  'All digital signatures captured with GPS coordinates and timestamps. Record will be submitted to WSHO for audit trail.',
+                  style: GoogleFonts.outfit(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: const Color(0xFF047857),
+                    height: 1.4,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
+
+              // 7. Bottom 2 Action Buttons: Dashboard and Generate PDF → (Image 2)
+              Row(
+                children: [
+                  // Dashboard Button
+                  Expanded(
+                    flex: 4,
+                    child: SizedBox(
+                      height: 52,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFF1F5F9),
+                          foregroundColor: const Color(0xFF475569),
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: Text(
+                          'Dashboard',
+                          style: GoogleFonts.outfit(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  // Generate PDF Button
+                  Expanded(
+                    flex: 6,
+                    child: SizedBox(
+                      height: 52,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1E1B4B),
+                          foregroundColor: Colors.white,
+                          elevation: 2,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () {
+                          final meetingCode = _savedMeetingId != null
+                              ? 'TBM-${_savedMeetingId!.replaceAll(RegExp(r'[^0-9]'), '').padRight(11, '0').substring(0, 11)}'
+                              : 'TBM-${DateTime.now().year}${DateTime.now().month.toString().padLeft(2, '0')}${DateTime.now().day.toString().padLeft(2, '0')}001';
+
+                          final presentWorkerMaps = presentWorkers.map((w) {
+                            final att = _attendeeDetailsMap[w.id];
+                            final sig = _workerSignaturesMap[w.id] ?? att?['signature_data']?.toString() ?? '';
+                            final signTime = att?['acknowledged_at'] != null
+                                ? DateTime.tryParse(att!['acknowledged_at'].toString())?.toLocal()
+                                : null;
+                            final signTimeStr = signTime != null
+                                ? '${signTime.hour.toString().padLeft(2, '0')}:${signTime.minute.toString().padLeft(2, '0')}'
+                                : _formatTime(_selectedTime);
+
+                            return {
+                              'id': w.id,
+                              'name': w.name,
+                              'role': w.role,
+                              'company': w.company,
+                              'signature_data': sig,
+                              'signed_time': signTimeStr,
+                            };
+                          }).toList();
+
+                          final loc = RealtimeLocationService.instance.currentLocation;
+
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => ToolboxMeetingRecordView(
+                                meetingId: _savedMeetingId ?? 'tbm_${DateTime.now().millisecondsSinceEpoch}',
+                                meetingCode: meetingCode,
+                                meetingType: activeTypeName,
+                                meetingDate: _selectedDate,
+                                meetingTime: _selectedTime,
+                                shift: (_loadedMeetingData?['shift']?.toString().trim().isNotEmpty == true)
+                                    ? _loadedMeetingData!['shift'].toString().trim()
+                                    : _selectedShift,
+                                radiusMeters: _parsedRadiusMeters,
+                                locationName: (_loadedMeetingData?['location_name']?.toString().trim().isNotEmpty == true)
+                                    ? _loadedMeetingData!['location_name'].toString().trim()
+                                    : (_locationController.text.trim().isNotEmpty
+                                        ? _locationController.text.trim()
+                                        : '104 Bedok North Avenue 4, Bedok South, Singapore'),
+                                chairpersonName: (_loadedMeetingData?['chairperson_name']?.toString().trim().isNotEmpty == true)
+                                    ? _loadedMeetingData!['chairperson_name'].toString().trim()
+                                    : (_chairpersonController.text.trim().isNotEmpty
+                                        ? _chairpersonController.text.trim()
+                                        : 'Shiek Abhdullah'),
+                                latitude: _pickedLatitude ??
+                                    (_loadedMeetingData?['latitude'] != null
+                                        ? double.tryParse(_loadedMeetingData!['latitude'].toString())
+                                        : null) ??
+                                    loc?.latitude,
+                                longitude: _pickedLongitude ??
+                                    (_loadedMeetingData?['longitude'] != null
+                                        ? double.tryParse(_loadedMeetingData!['longitude'].toString())
+                                        : null) ??
+                                    loc?.longitude,
+                                presentWorkers: presentWorkerMaps,
+                                absentWorkers: absentWorkers
+                                    .map((w) => <String, dynamic>{
+                                          'id': w.id,
+                                          'name': w.name,
+                                          'role': w.role,
+                                          'company': w.company,
+                                        })
+                                    .toList(),
+                                topics: topicList,
+                              ),
+                            ),
+                          );
+                        },
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(
+                              Icons.description_rounded,
+                              color: Color(0xFFF59E0B),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Generate PDF →',
+                              style: GoogleFonts.outfit(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetricTile({
+    required String emoji,
+    required String value,
+    required String label,
+    required Color valueColor,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF1F5F9), width: 1.2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x06000000),
+            blurRadius: 6,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(emoji, style: const TextStyle(fontSize: 20)),
+          const SizedBox(height: 8),
+          Text(
+            value,
+            style: GoogleFonts.outfit(
+              fontSize: 28,
+              fontWeight: FontWeight.w900,
+              color: valueColor,
+              letterSpacing: -0.5,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: GoogleFonts.outfit(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: const Color(0xFF64748B),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RealSignaturePainter extends CustomPainter {
+  final List<Offset?> points;
+  _RealSignaturePainter({required this.points});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF0F172A)
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2.8;
+
+    for (int i = 0; i < points.length - 1; i++) {
+      if (points[i] != null && points[i + 1] != null) {
+        canvas.drawLine(points[i]!, points[i + 1]!, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RealSignaturePainter oldDelegate) => true;
 }

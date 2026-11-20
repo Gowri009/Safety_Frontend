@@ -49,8 +49,86 @@ class RealtimeLocationService {
 
   RealtimeLocationData? get currentLocation => currentLocationNotifier.value;
 
-  /// Fast reverse geocoding via BigDataCloud (free, ultra-fast, no API key needed)
+  /// High-accuracy reverse geocoding via OpenStreetMap Nominatim (street & building level)
+  /// with BigDataCloud and coordinate fallbacks.
   Future<Map<String, String>> reverseGeocode(double lat, double lng) async {
+    // 1. Try Nominatim for exact street, road, building & neighbourhood
+    try {
+      final url = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse?format=json&lat=$lat&lon=$lng&addressdetails=1',
+      );
+      final response = await http
+          .get(url, headers: {'User-Agent': 'iSafetyApp/1.0'})
+          .timeout(const Duration(seconds: 4));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final addr = (data['address'] as Map<String, dynamic>?) ?? {};
+
+        final houseNumber = (addr['house_number'] ?? '').toString().trim();
+        final road = (addr['road'] ??
+                addr['street'] ??
+                addr['pedestrian'] ??
+                addr['footway'] ??
+                addr['path'] ??
+                '')
+            .toString()
+            .trim();
+        final building = (addr['building'] ??
+                addr['amenity'] ??
+                addr['industrial'] ??
+                addr['commercial'] ??
+                '')
+            .toString()
+            .trim();
+        final suburb = (addr['suburb'] ??
+                addr['neighbourhood'] ??
+                addr['quarter'] ??
+                addr['residential'] ??
+                '')
+            .toString()
+            .trim();
+        final city = (addr['city'] ??
+                addr['town'] ??
+                addr['village'] ??
+                addr['county'] ??
+                addr['city_district'] ??
+                '')
+            .toString()
+            .trim();
+        final state = (addr['state'] ?? '').toString().trim();
+        final country = (addr['country'] ?? '').toString().trim();
+        final postcode = (addr['postcode'] ?? '').toString().trim();
+
+        final parts = <String>[];
+        if (building.isNotEmpty) parts.add(building);
+        if (houseNumber.isNotEmpty && road.isNotEmpty) {
+          parts.add('$houseNumber $road');
+        } else if (road.isNotEmpty) {
+          parts.add(road);
+        }
+        if (suburb.isNotEmpty && !parts.contains(suburb)) parts.add(suburb);
+        if (city.isNotEmpty && !parts.contains(city)) parts.add(city);
+        if (postcode.isNotEmpty) parts.add(postcode);
+
+        String fullAddress = parts.join(', ');
+        if (fullAddress.isEmpty) {
+          fullAddress = (data['display_name'] ?? '').toString().trim();
+        }
+
+        if (fullAddress.isNotEmpty) {
+          return {
+            'address': fullAddress,
+            'locality': suburb.isNotEmpty ? suburb : city,
+            'city': city,
+            'state': state,
+            'country': country,
+          };
+        }
+      }
+    } catch (_) {}
+
+    // 2. Fallback to BigDataCloud
     try {
       final url = Uri.parse(
         'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$lat&longitude=$lng&localityLanguage=en',
@@ -137,8 +215,9 @@ class RealtimeLocationService {
   /// Master fetch: Tries cached GPS -> Live GPS -> IP Fallback with full address
   Future<RealtimeLocationData?> acquireRealtimeLocation({
     bool openSettingsIfDisabled = false,
+    bool forceRefresh = false,
   }) async {
-    if (isFetchingNotifier.value) return currentLocation;
+    if (isFetchingNotifier.value && !forceRefresh) return currentLocation;
     isFetchingNotifier.value = true;
     errorNotifier.value = null;
 
@@ -185,7 +264,7 @@ class RealtimeLocationService {
       // Step 1: Instant Last Known Position (0-10ms)
       try {
         final lastPos = await Geolocator.getLastKnownPosition();
-        if (lastPos != null && currentLocation == null) {
+        if (lastPos != null && (currentLocation == null || forceRefresh)) {
           final geo = await reverseGeocode(lastPos.latitude, lastPos.longitude);
           currentLocationNotifier.value = RealtimeLocationData(
             latitude: lastPos.latitude,
@@ -196,20 +275,59 @@ class RealtimeLocationService {
             city: geo['city'] ?? '',
             state: geo['state'] ?? '',
             country: geo['country'] ?? '',
-            isLiveGps: true,
-            statusText: 'GPS Locked (±${lastPos.accuracy.round()}m)',
+            isLiveGps: lastPos.accuracy <= 100,
+            statusText: 'Last Known Position (±${lastPos.accuracy.round()}m)',
             timestamp: lastPos.timestamp,
           );
         }
       } catch (_) {}
 
       // Step 2: High-accuracy Live GPS Satellite Lock
-      final livePos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 8),
-        ),
-      );
+      LocationSettings locationSettings;
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        locationSettings = AndroidSettings(
+          accuracy: LocationAccuracy.best,
+          distanceFilter: 0,
+          forceLocationManager: false,
+          intervalDuration: const Duration(seconds: 1),
+          timeLimit: const Duration(seconds: 20),
+        );
+      } else if (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.macOS) {
+        locationSettings = AppleSettings(
+          accuracy: LocationAccuracy.best,
+          activityType: ActivityType.other,
+          pauseLocationUpdatesAutomatically: false,
+          timeLimit: const Duration(seconds: 20),
+        );
+      } else {
+        locationSettings = const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          timeLimit: Duration(seconds: 20),
+        );
+      }
+
+      Position livePos;
+      try {
+        livePos = await Geolocator.getCurrentPosition(
+          locationSettings: locationSettings,
+        );
+      } catch (_) {
+        // Fallback to direct hardware GPS on Android if fused provider timed out
+        if (defaultTargetPlatform == TargetPlatform.android) {
+          livePos = await Geolocator.getCurrentPosition(
+            locationSettings: AndroidSettings(
+              accuracy: LocationAccuracy.best,
+              distanceFilter: 0,
+              forceLocationManager: true,
+              intervalDuration: const Duration(seconds: 1),
+              timeLimit: const Duration(seconds: 15),
+            ),
+          );
+        } else {
+          rethrow;
+        }
+      }
 
       final liveGeo = await reverseGeocode(livePos.latitude, livePos.longitude);
       final result = RealtimeLocationData(

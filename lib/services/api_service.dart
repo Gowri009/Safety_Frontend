@@ -13,18 +13,45 @@ import '../shifts/models/work_shift_model.dart';
 import '../permits/models/permit_type_model.dart';
 
 class ApiService {
+<<<<<<< HEAD
   static const List<String> candidateBaseUrls = [
     'https://isafety-backend.onrender.com/api/v1',
   ];
 
   static String baseUrl = 'https://isafety-backend.onrender.com/api/v1';
+=======
+  /// Servers tried when the current one fails. When API_BASE_URL is set in
+  /// .env this becomes just that one server (see initFromEnv), so the app never
+  /// silently switches to another backend running different code.
+  static List<String> candidateBaseUrls = [
+    'http://192.168.4.53:5000/api/v1',
+    'https://isafety-backend.onrender.com/api/v1',
+    'http://10.28.107.88:5000/api/v1',
+    'http://10.28.107.38:5000/api/v1',
+    'http://10.28.107.189:5000/api/v1',
+    'http://192.168.4.45:5000/api/v1',
+    'http://192.168.4.37:5000/api/v1',
+    'http://127.0.0.1:5000/api/v1',
+<<<<<<< HEAD
+    'http://10.0.2.2:5000/api/v1',
+=======
+    'http://192.168.24.151:5000/api/v1',
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
+    'http://localhost:5000/api/v1',
+    'http://10.0.2.2:5000/api/v1',
+    'https://backend-rk17.onrender.com/api/v1',
+  ];
+
+  static String baseUrl = 'http://192.168.4.53:5000/api/v1';
+>>>>>>> 21c9cfa62df96e98242c6f62eb09a4e396b9c6d5
 
   static void initFromEnv() {
     try {
       final envUrl = dotenv.env['API_BASE_URL'];
       if (envUrl != null && envUrl.trim().isNotEmpty) {
         baseUrl = envUrl.trim();
-        debugPrint('[ApiService] Loaded baseUrl from .env: $baseUrl');
+        candidateBaseUrls = [baseUrl];
+        debugPrint('[ApiService] Using only the .env server: $baseUrl');
       }
     } catch (e) {
       debugPrint('[ApiService] Failed to read .env: $e');
@@ -40,7 +67,11 @@ class ApiService {
   static final ValueNotifier<int> sitesNotifier = ValueNotifier<int>(0);
   static final ValueNotifier<int> loaNotifier = ValueNotifier<int>(0);
   static final ValueNotifier<int> shiftsNotifier = ValueNotifier<int>(0);
+<<<<<<< HEAD
+  static final ValueNotifier<int> toolboxNotifier = ValueNotifier<int>(0);
+=======
   static final ValueNotifier<int> nearMissNotifier = ValueNotifier<int>(0);
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
 
   // Backward compatibility alias
   static ValueNotifier<int> get usersUpdatedNotifier => usersNotifier;
@@ -53,7 +84,11 @@ class ApiService {
     bool sites = false,
     bool loa = false,
     bool shifts = false,
+<<<<<<< HEAD
+    bool toolbox = false,
+=======
     bool nearMiss = false,
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
   }) {
     // Invalidate cached stats so dashboard always re-fetches live counts from DB
     _cachedStats = null;
@@ -70,7 +105,11 @@ class ApiService {
     if (sites) sitesNotifier.value++;
     if (loa) loaNotifier.value++;
     if (shifts) shiftsNotifier.value++;
+<<<<<<< HEAD
+    if (toolbox) toolboxNotifier.value++;
+=======
     if (nearMiss) nearMissNotifier.value++;
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
     dataChangeNotifier.value++;
   }
 
@@ -135,14 +174,23 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.post(uri, headers: getHeaders(token), body: payload).timeout(timeout);
+<<<<<<< HEAD
       if (response.statusCode == 404 || response.body.contains('Cannot POST')) {
+=======
+      if (response.statusCode == 401) {
+        _tokenInvalid = true;
+        currentToken = defaultToken;
+        response = await http.post(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
+      }
+      if (response.statusCode == 404 || response.body.contains('Cannot POST') || response.body.trim().startsWith('<')) {
+>>>>>>> 21c9cfa62df96e98242c6f62eb09a4e396b9c6d5
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
             try {
               final subPath = uri.path.replaceFirst(RegExp(r'^/api/v1'), '');
               final candidateUri = Uri.parse('$candidate$subPath');
               final altRes = await http.post(candidateUri, headers: getHeaders(token), body: payload).timeout(const Duration(seconds: 2));
-              if ((altRes.statusCode == 200 || altRes.statusCode == 201) && !altRes.body.contains('Cannot POST')) {
+              if ((altRes.statusCode == 200 || altRes.statusCode == 201) && !altRes.body.contains('Cannot POST') && !altRes.body.trim().startsWith('<')) {
                 baseUrl = candidate;
                 return altRes;
               }
@@ -158,7 +206,7 @@ class ApiService {
             final subPath = uri.path.replaceFirst(RegExp(r'^/api/v1'), '');
             final candidateUri = Uri.parse('$candidate$subPath');
             final altRes = await http.post(candidateUri, headers: getHeaders(token), body: payload).timeout(const Duration(seconds: 2));
-            if ((altRes.statusCode == 200 || altRes.statusCode == 201) && !altRes.body.contains('Cannot POST')) {
+            if ((altRes.statusCode == 200 || altRes.statusCode == 201) && !altRes.body.contains('Cannot POST') && !altRes.body.trim().startsWith('<')) {
               baseUrl = candidate;
               return altRes;
             }
@@ -1575,6 +1623,7 @@ class ApiService {
   static List<UserModel>? _cachedUsers;
   static List<UserModel> get cachedUsersList => _cachedUsers ?? initialUsers;
   static List<SubcontractorModel>? _cachedSubcons;
+  static List<SubcontractorModel>? get cachedSubcons => _cachedSubcons;
   static List<RoleModel>? _cachedRoles;
   static List<RoleModel>? get cachedRoles => _cachedRoles;
 
@@ -3225,6 +3274,16 @@ class ApiService {
   }
 
   // ==========================================
+<<<<<<< HEAD
+  // TOOLBOX MEETINGS (TBM)
+  // ==========================================
+
+  /// GET /api/v1/toolbox-meetings/radar-workers
+  static Future<List<Map<String, dynamic>>> fetchRadarWorkers({
+    double? latitude,
+    double? longitude,
+    double? radius,
+=======
   // NEAR MISS REPORTING API (Live PostgreSQL)
   // ==========================================
 
@@ -3438,21 +3497,47 @@ class ApiService {
   /// GET /api/v1/certificates/master
   static Future<List<Map<String, dynamic>>> fetchMasterCertificates({
     String? category,
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
     String? token,
   }) async {
     try {
       final queryParams = <String, String>{};
+<<<<<<< HEAD
+      if (latitude != null) queryParams['latitude'] = latitude.toString();
+      if (longitude != null) queryParams['longitude'] = longitude.toString();
+      if (radius != null) queryParams['radius'] = radius.toString();
+
+      final uri = Uri.parse('$baseUrl/toolbox-meetings/radar-workers')
+          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final response = await _get(uri, token: token);
+=======
       if (category != null && category.isNotEmpty) {
         queryParams['category'] = category;
       }
       final uri = Uri.parse('$baseUrl/certificates/master').replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
       final response = await _get(uri, token: token, timeout: const Duration(seconds: 8));
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         if (decoded['data'] is List) {
           return List<Map<String, dynamic>>.from(decoded['data']);
         }
       }
+<<<<<<< HEAD
+    } catch (e) {
+      debugPrint('[ApiService] fetchRadarWorkers error: $e');
+    }
+    return [];
+  }
+
+  /// GET /api/v1/toolbox-meetings
+  static Future<List<Map<String, dynamic>>> fetchToolboxMeetings({
+    String? search,
+    String? status,
+    String? date,
+    String? projectId,
+    String? siteId,
+=======
     } catch (_) {}
     return [];
   }
@@ -3554,10 +3639,244 @@ class ApiService {
   /// GET /api/v1/certificates/users-with-certificates?workType=...
   static Future<List<Map<String, dynamic>>> fetchUsersWithCertificates({
     String? workType,
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
     String? token,
   }) async {
     try {
       final queryParams = <String, String>{};
+<<<<<<< HEAD
+      if (search != null && search.trim().isNotEmpty) queryParams['search'] = search.trim();
+      if (status != null && status.trim().isNotEmpty) queryParams['status'] = status.trim();
+      if (date != null && date.trim().isNotEmpty) queryParams['date'] = date.trim();
+      if (projectId != null && projectId.trim().isNotEmpty) queryParams['project_id'] = projectId.trim();
+      if (siteId != null && siteId.trim().isNotEmpty) queryParams['site_id'] = siteId.trim();
+
+      final uri = Uri.parse('$baseUrl/toolbox-meetings').replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final response = await _get(uri, token: token);
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['success'] == true && decoded['data'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchToolboxMeetings error: $e');
+    }
+    return [];
+  }
+
+  /// GET /api/v1/toolbox-meetings/:id
+  static Future<Map<String, dynamic>?> getToolboxMeetingById(String id, {String? token}) async {
+    try {
+      final response = await _get(Uri.parse('$baseUrl/toolbox-meetings/$id'), token: token);
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['success'] == true && decoded['data'] != null) {
+          return Map<String, dynamic>.from(decoded['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getToolboxMeetingById error: $e');
+    }
+    return null;
+  }
+
+  /// POST /api/v1/toolbox-meetings
+  static Future<Map<String, dynamic>> createToolboxMeeting(Map<String, dynamic> meetingData, {String? token}) async {
+    try {
+      final response = await _post(
+        Uri.parse('$baseUrl/toolbox-meetings'),
+        token: token,
+        body: jsonEncode(meetingData),
+      );
+      if (response.body.trim().startsWith('<')) {
+        return {
+          'success': false,
+          'error': response.statusCode == 404
+              ? 'Toolbox API not found on $baseUrl. That server is running old code: restart the backend (npm run dev).'
+              : 'Server error at $baseUrl: non-JSON response (${response.statusCode})',
+        };
+      }
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        notifyDataChanged(toolbox: true);
+        return {
+          'success': true,
+          'message': decoded['message'] ?? 'Toolbox meeting created successfully',
+          'data': decoded['data'],
+        };
+      }
+      return {
+        'success': false,
+        'error': decoded['error'] ?? 'Failed to create toolbox meeting',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'error': 'Network connection error: $e',
+      };
+    }
+  }
+
+  /// POST /api/v1/toolbox-meetings/generate-briefing
+  static Future<Map<String, dynamic>?> generateToolboxBriefing({
+    required String meetingType,
+    required List<String> topics,
+    String? location,
+    String? shift,
+    String? chairpersonName,
+    String? token,
+  }) async {
+    try {
+      final response = await _post(
+        Uri.parse('$baseUrl/toolbox-meetings/generate-briefing'),
+        token: token,
+        body: jsonEncode({
+          'meeting_type': meetingType,
+          'topics': topics,
+          'location': location ?? '',
+          'shift': shift ?? '',
+          'chairperson_name': chairpersonName ?? '',
+        }),
+      );
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['success'] == true && decoded['data'] != null) {
+          return Map<String, dynamic>.from(decoded['data']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] generateToolboxBriefing error: $e');
+      return null;
+    }
+  }
+
+  /// PUT /api/v1/toolbox-meetings/:id
+  static Future<Map<String, dynamic>> updateToolboxMeeting(String id, Map<String, dynamic> updates, {String? token}) async {
+    try {
+      final response = await _put(
+        Uri.parse('$baseUrl/toolbox-meetings/$id'),
+        token: token,
+        body: jsonEncode(updates),
+      );
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200) {
+        notifyDataChanged(toolbox: true);
+        return {
+          'success': true,
+          'message': decoded['message'] ?? 'Toolbox meeting updated successfully',
+          'data': decoded['data'],
+        };
+      }
+      return {
+        'success': false,
+        'error': decoded['error'] ?? 'Failed to update toolbox meeting',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'error': e.toString(),
+      };
+    }
+  }
+
+  /// POST /api/v1/toolbox-meetings/:id/acknowledge
+  static Future<Map<String, dynamic>> acknowledgeToolboxMeeting(
+    String meetingId, {
+    String? attendeeId,
+    String? userId,
+    double? latitude,
+    double? longitude,
+    String? signature,
+    String? token,
+  }) async {
+    try {
+      final payload = <String, dynamic>{};
+      if (attendeeId != null) payload['attendee_id'] = attendeeId;
+      if (userId != null) payload['user_id'] = userId;
+      if (latitude != null) payload['latitude'] = latitude;
+      if (longitude != null) payload['longitude'] = longitude;
+      if (signature != null) payload['signature'] = signature;
+
+      final response = await _post(
+        Uri.parse('$baseUrl/toolbox-meetings/$meetingId/acknowledge'),
+        token: token,
+        body: jsonEncode(payload),
+      );
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200) {
+        notifyDataChanged(toolbox: true);
+        return {
+          'success': true,
+          'message': decoded['message'] ?? 'Attendance acknowledged successfully',
+          'data': decoded['data'],
+        };
+      }
+      return {
+        'success': false,
+        'error': decoded['error'] ?? 'Failed to acknowledge attendance',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'error': 'Network connection error: $e',
+      };
+    }
+  }
+
+  /// PUT /api/v1/toolbox-meetings/:id/attendance
+  static Future<bool> updateToolboxAttendance(String meetingId, Map<String, String> attendance, {String? token}) async {
+    try {
+      final response = await _put(
+        Uri.parse('$baseUrl/toolbox-meetings/$meetingId/attendance'),
+        token: token,
+        body: jsonEncode({'attendance': attendance}),
+      );
+      if (response.statusCode == 200) {
+        notifyDataChanged(toolbox: true);
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('[ApiService] updateToolboxAttendance error: $e');
+      return false;
+    }
+  }
+
+  /// POST /api/v1/toolbox-meetings/:id/attendees
+  static Future<Map<String, dynamic>> addToolboxAttendee(
+    String meetingId,
+    Map<String, dynamic> attendeeData, {
+    String? token,
+  }) async {
+    try {
+      final response = await _post(
+        Uri.parse('$baseUrl/toolbox-meetings/$meetingId/attendees'),
+        token: token,
+        body: jsonEncode(attendeeData),
+      );
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        notifyDataChanged(toolbox: true);
+        return {
+          'success': true,
+          'message': decoded['message'] ?? 'Attendee added successfully',
+          'data': decoded['data'],
+        };
+      }
+      return {
+        'success': false,
+        'error': decoded['error'] ?? 'Failed to add attendee',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'error': e.toString(),
+      };
+    }
+  }
+=======
       if (workType != null && workType.isNotEmpty) {
         queryParams['workType'] = workType;
       }
@@ -3574,4 +3893,5 @@ class ApiService {
     } catch (_) {}
     return [];
   }
+>>>>>>> 7e132004cbb2f0639e3c2b7b390ddd3667e8f658
 }

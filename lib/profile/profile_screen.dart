@@ -3,8 +3,15 @@ import 'package:google_fonts/google_fonts.dart';
 
 class ProfileContent extends StatelessWidget {
   final Map<String, dynamic>? user;
+  final VoidCallback? onBack;
+  final VoidCallback? onMenuPressed;
 
-  const ProfileContent({super.key, this.user});
+  const ProfileContent({
+    super.key,
+    this.user,
+    this.onBack,
+    this.onMenuPressed,
+  });
 
   String get _username {
     final name = (user?['username'] ?? user?['name'] ?? user?['email'] ?? 'User').toString().trim();
@@ -123,9 +130,42 @@ class ProfileContent extends StatelessWidget {
                   Container(
                     width: double.infinity,
                     color: const Color(0xFF09112A),
-                    padding: const EdgeInsets.only(left: 20, right: 20, top: 16, bottom: 24),
+                    padding: const EdgeInsets.only(left: 20, right: 20, top: 12, bottom: 24),
                     child: Column(
                       children: [
+                        if (onBack != null || onMenuPressed != null) ...[
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              if (onBack != null)
+                                IconButton(
+                                  icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 20),
+                                  onPressed: onBack,
+                                  tooltip: 'Back',
+                                )
+                              else
+                                const SizedBox(width: 40),
+                              Text(
+                                'My Profile',
+                                style: GoogleFonts.outfit(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (onMenuPressed != null)
+                                IconButton(
+                                  icon: const Icon(Icons.menu_rounded, color: Colors.white),
+                                  onPressed: onMenuPressed,
+                                  tooltip: 'Menu',
+                                )
+                              else
+                                const SizedBox(width: 40),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+
                         // Avatar with Elegant Outer Ring
                         Container(
                           padding: const EdgeInsets.all(3.5),
