@@ -41,6 +41,8 @@ class WorkerMeeting {
   final String meetingStatus;
   final String projectName;
   final String siteName;
+  final String contractor;
+  final String subContractor;
   final String attendeeId;
   final WorkerAttendanceStatus attendanceStatus;
   final DateTime? checkedInAt;
@@ -48,6 +50,13 @@ class WorkerMeeting {
   final double? distanceMeters;
   final DateTime? seenAt;
   final bool hasSignature;
+
+  // End of Day Health & Fitness Declaration
+  final DateTime? checkedOutAt;
+  /// true = injury / ill-health reported, false = none, null = not declared yet
+  final bool? injuryReported;
+  final String injuryDetails;
+  final bool hasCheckoutSignature;
 
   const WorkerMeeting({
     required this.id,
@@ -67,6 +76,8 @@ class WorkerMeeting {
     required this.meetingStatus,
     required this.projectName,
     required this.siteName,
+    this.contractor = '',
+    this.subContractor = '',
     required this.attendeeId,
     required this.attendanceStatus,
     required this.checkedInAt,
@@ -74,6 +85,10 @@ class WorkerMeeting {
     required this.distanceMeters,
     required this.seenAt,
     required this.hasSignature,
+    this.checkedOutAt,
+    this.injuryReported,
+    this.injuryDetails = '',
+    this.hasCheckoutSignature = false,
   });
 
   static double? _toDouble(dynamic v) {
@@ -135,6 +150,8 @@ class WorkerMeeting {
       meetingStatus: (json['meeting_status'] ?? '').toString().toUpperCase(),
       projectName: (json['project_name'] ?? '').toString(),
       siteName: (json['site_name'] ?? '').toString(),
+      contractor: (json['contractor'] ?? '').toString(),
+      subContractor: (json['sub_contractor'] ?? json['subcontractor'] ?? '').toString(),
       attendeeId: (json['attendee_id'] ?? '').toString(),
       attendanceStatus: _toStatus(json['attendance_status']),
       checkedInAt: _toDate(json['checked_in_at']),
@@ -142,8 +159,19 @@ class WorkerMeeting {
       distanceMeters: _toDouble(json['distance_meters']),
       seenAt: _toDate(json['seen_at']),
       hasSignature: json['has_signature'] == true,
+      checkedOutAt: _toDate(json['checked_out_at']),
+      injuryReported: json['injury_reported'] is bool ? json['injury_reported'] as bool : null,
+      injuryDetails: (json['injury_details'] ?? '').toString(),
+      hasCheckoutSignature: json['has_checkout_signature'] == true,
     );
   }
+
+  /// End of Day declaration done (time out recorded).
+  bool get isCheckedOut => checkedOutAt != null;
+
+  /// Worker signed the meeting and can now record time out / injury / signature.
+  bool get canEndDay =>
+      hasSignature && !isAbsent && !isCheckedOut && meetingStatus != 'CANCELLED';
 
   bool get isClosed => meetingStatus == 'COMPLETED' || meetingStatus == 'CANCELLED';
   bool get isAcknowledged =>
@@ -216,7 +244,7 @@ class WorkerInvite {
 /// Uses the worker's own login token from the user map (set at login) and
 /// refreshes it once when it expires. It never falls back to another account.
 class WorkerToolboxService {
-  WorkerToolboxService(this.user);
+  WorkerToolboxService([this.user]);
 
   final Map<String, dynamic>? user;
 
@@ -341,18 +369,19 @@ class WorkerToolboxService {
     return _meetingFrom(decoded);
   }
 
+  /// Acknowledge attendance. Location is optional (not used by the app now).
   Future<WorkerMeeting> checkIn(
     String meetingId, {
-    required double latitude,
-    required double longitude,
+    double? latitude,
+    double? longitude,
     double? accuracy,
   }) async {
     final decoded = await _request(
       'POST',
       '/my/${Uri.encodeComponent(meetingId)}/check-in',
       body: {
-        'latitude': latitude,
-        'longitude': longitude,
+        if (latitude != null) 'latitude': latitude,
+        if (longitude != null) 'longitude': longitude,
         if (accuracy != null) 'accuracy': accuracy,
       },
     );
@@ -365,6 +394,25 @@ class WorkerToolboxService {
       'POST',
       '/my/${Uri.encodeComponent(meetingId)}/sign',
       body: {'signature': signaturePng},
+    );
+    return _meetingFrom(decoded);
+  }
+
+  /// End of Day: time out (server time), injury / ill-health, signature.
+  Future<WorkerMeeting> checkOut(
+    String meetingId, {
+    required bool injuryReported,
+    String injuryDetails = '',
+    required String signaturePng,
+  }) async {
+    final decoded = await _request(
+      'POST',
+      '/my/${Uri.encodeComponent(meetingId)}/check-out',
+      body: {
+        'injury_reported': injuryReported,
+        'injury_details': injuryDetails,
+        'signature': signaturePng,
+      },
     );
     return _meetingFrom(decoded);
   }
@@ -382,6 +430,23 @@ class WorkerToolboxService {
   Future<void> markInvitesSeen() async {
     await _request('POST', '/my/mark-seen');
     invitesChanged.value++;
+  }
+
+  /// Voice & Text AI Translation for injury / ill-health description
+  Future<Map<String, dynamic>?> translateInjuryText(String text) async {
+    try {
+      final decoded = await _request(
+        'POST',
+        '/translate-injury',
+        body: {'text': text},
+      );
+      if (decoded['data'] is Map<String, dynamic>) {
+        return decoded['data'] as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[WorkerToolboxService] translateInjuryText error: $e');
+    }
+    return null;
   }
 }
 

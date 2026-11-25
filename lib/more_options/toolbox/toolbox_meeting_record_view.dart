@@ -1,9 +1,14 @@
+// The card-style record sections below are no longer shown (the screen now
+// previews the Toolbox Meeting Form PDF); they are kept for reference.
+// ignore_for_file: unused_element
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:printing/printing.dart';
 
 import 'toolbox_meeting_pdf_service.dart';
 
@@ -24,6 +29,20 @@ class ToolboxMeetingRecordView extends StatefulWidget {
   final List<Map<String, dynamic>> absentWorkers;
   final List<String> topics;
 
+  // Extra "Toolbox Meeting Form" fields for the PDF (blank when unknown)
+  final String tbmNo;
+  final String projectName;
+  final String contractorName;
+  final String subContractorName;
+  /// 'Y' / 'N' / 'NA' for each mandatory reminder printed on the form
+  final List<String> mandatoryChecks;
+  /// Values for the 5 Safety & Health Provisions rows
+  final List<String> provisionValues;
+  /// Topic -> AI discussion notes, printed in the "Discussion Notes" column
+  final Map<String, List<String>> topicNotes;
+  /// Supervisor's digital signature (PNG data URL) for "Supervisor's Declaration"
+  final String supervisorSignature;
+
   const ToolboxMeetingRecordView({
     super.key,
     required this.meetingId,
@@ -40,6 +59,14 @@ class ToolboxMeetingRecordView extends StatefulWidget {
     required this.presentWorkers,
     this.absentWorkers = const [],
     required this.topics,
+    this.tbmNo = '',
+    this.projectName = '',
+    this.contractorName = '',
+    this.subContractorName = '',
+    this.mandatoryChecks = const [],
+    this.provisionValues = const [],
+    this.topicNotes = const {},
+    this.supervisorSignature = '',
   });
 
   @override
@@ -50,6 +77,8 @@ class _ToolboxMeetingRecordViewState extends State<ToolboxMeetingRecordView> {
   bool _isExporting = false;
   late final String _shaHash;
   late final String _timestamp;
+  // Built once; the same bytes are shown on screen and shared/downloaded
+  late final Future<Uint8List> _pdfBytes;
 
   @override
   void initState() {
@@ -60,6 +89,7 @@ class _ToolboxMeetingRecordViewState extends State<ToolboxMeetingRecordView> {
 
     _shaHash = ToolboxMeetingPdfService.generateSha256(widget.meetingId, dateStr, timeStr);
     _timestamp = '${DateTime.now().toUtc().toIso8601String().split('.').first}Z';
+    _pdfBytes = _buildPdfBytes();
   }
 
   String _formatDate(DateTime d) {
@@ -100,13 +130,11 @@ class _ToolboxMeetingRecordViewState extends State<ToolboxMeetingRecordView> {
     return '🔹';
   }
 
-  Future<void> _handleShareDownloadPdf() async {
-    setState(() => _isExporting = true);
-    try {
-      final dateFormatted = _formatDate(widget.meetingDate);
-      final timeFormatted = _formatTime(widget.meetingTime);
-
-      final pdfBytes = await ToolboxMeetingPdfService.generatePdfBytes(
+  /// Builds the Toolbox Meeting Form PDF for this meeting.
+  Future<Uint8List> _buildPdfBytes() {
+    final dateFormatted = _formatDate(widget.meetingDate);
+    final timeFormatted = _formatTime(widget.meetingTime);
+    return ToolboxMeetingPdfService.generatePdfBytes(
         meetingCode: widget.meetingCode,
         meetingType: widget.meetingType,
         dateFormatted: dateFormatted,
@@ -122,7 +150,21 @@ class _ToolboxMeetingRecordViewState extends State<ToolboxMeetingRecordView> {
         topics: widget.topics,
         shaHash: _shaHash,
         timestamp: _timestamp,
+        tbmNo: widget.tbmNo,
+        projectName: widget.projectName,
+        contractorName: widget.contractorName,
+        subContractorName: widget.subContractorName,
+        mandatoryChecks: widget.mandatoryChecks,
+        provisionValues: widget.provisionValues,
+        topicNotes: widget.topicNotes,
+        supervisorSignature: widget.supervisorSignature,
       );
+  }
+
+  Future<void> _handleShareDownloadPdf() async {
+    setState(() => _isExporting = true);
+    try {
+      final pdfBytes = await _pdfBytes;
 
       final savedFile = await ToolboxMeetingPdfService.saveAndSharePdf(
         pdfBytes: pdfBytes,
@@ -270,44 +312,31 @@ class _ToolboxMeetingRecordViewState extends State<ToolboxMeetingRecordView> {
       ),
       body: Column(
         children: [
+          // The record is shown exactly as the PDF (Toolbox Meeting Form layout)
           Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.only(bottom: 24),
-              child: Container(
-                margin: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: const Color(0xFF10B981), width: 1.6),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x1A10B981),
-                      blurRadius: 18,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // 1. Dark Navy Header Section with 2x3 Grid
-                    _buildRecordHeaderSection(),
-
-                    // 2. Attendance Section with Signature Attachment
-                    _buildAttendanceSection(),
-
-                    // 3. Topics Covered Section
-                    _buildTopicsSection(),
-
-                    // 4. GPS Verification Section
-                    _buildGpsVerificationSection(),
-
-                    // 5. iSafety Verified SHA-256 Card
-                    _buildShaVerificationSection(),
-
-                    const SizedBox(height: 16),
-                  ],
+            child: PdfPreview(
+              build: (_) => _pdfBytes,
+              useActions: false,
+              canChangePageFormat: false,
+              canChangeOrientation: false,
+              canDebug: false,
+              pdfFileName: '${widget.meetingCode}_Record.pdf',
+              scrollViewDecoration: const BoxDecoration(color: Color(0xFF09112A)),
+              pdfPreviewPageDecoration: const BoxDecoration(
+                color: Colors.white,
+                boxShadow: [BoxShadow(color: Color(0x33000000), blurRadius: 8, offset: Offset(0, 2))],
+              ),
+              loadingWidget: const Center(
+                child: CircularProgressIndicator(color: Color(0xFFF97316)),
+              ),
+              onError: (context, error) => Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    'Could not build the PDF: $error',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.outfit(color: Colors.white, fontSize: 13),
+                  ),
                 ),
               ),
             ),
@@ -431,12 +460,33 @@ class _ToolboxMeetingRecordViewState extends State<ToolboxMeetingRecordView> {
               const SizedBox(width: 10),
               Expanded(
                 child: _buildNavyGridBox(
-                  'Chairperson',
+                  'Conducted by',
                   widget.chairpersonName.isNotEmpty ? widget.chairpersonName : 'Safety Supervisor',
                 ),
               ),
             ],
           ),
+          if (widget.contractorName.isNotEmpty || widget.subContractorName.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildNavyGridBox(
+                    'Contractor',
+                    widget.contractorName.isNotEmpty
+                        ? widget.contractorName
+                        : (widget.subContractorName.isNotEmpty ? widget.subContractorName : 'Not set'),
+                  ),
+                ),
+                if (widget.subContractorName.isNotEmpty && widget.subContractorName != widget.contractorName) ...[
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _buildNavyGridBox('Subcontractor', widget.subContractorName),
+                  ),
+                ],
+              ],
+            ),
+          ],
         ],
       ),
     );

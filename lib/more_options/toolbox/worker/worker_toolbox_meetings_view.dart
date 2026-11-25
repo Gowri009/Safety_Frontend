@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'worker_toolbox_meeting_detail_view.dart';
+import 'worker_toolbox_pdf_helper.dart';
 import 'worker_toolbox_service.dart';
 
 /// Worker's own toolbox meetings: Today, Upcoming, Past and Attended.
@@ -198,7 +199,7 @@ class _WorkerToolboxMeetingsViewState extends State<WorkerToolboxMeetingsView>
           else
             ...items.map((m) => Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: _MeetingCard(meeting: m, onTap: () => _openMeeting(m)),
+                  child: _MeetingCard(meeting: m, user: widget.user, onTap: () => _openMeeting(m)),
                 )),
         ],
       ),
@@ -243,9 +244,10 @@ class _WorkerToolboxMeetingsViewState extends State<WorkerToolboxMeetingsView>
 
 class _MeetingCard extends StatelessWidget {
   final WorkerMeeting meeting;
+  final Map<String, dynamic>? user;
   final VoidCallback onTap;
 
-  const _MeetingCard({required this.meeting, required this.onTap});
+  const _MeetingCard({required this.meeting, this.user, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -282,7 +284,76 @@ class _MeetingCard extends StatelessWidget {
                     const _Chip(label: 'NEW', color: Color(0xFFE11D48)),
                     const SizedBox(width: 6),
                   ],
-                  WorkerStatusChip(meeting: meeting),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      WorkerStatusChip(meeting: meeting),
+                      // View & Download icons: ONLY shown if worker has signed
+                      if (meeting.isAcknowledged || meeting.hasSignature) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () => WorkerToolboxPdfHelper.openPdf(
+                                context,
+                                meetingId: meeting.id,
+                                user: user,
+                                downloadOnly: false,
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEFF6FF),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: const Color(0xFF93C5FD), width: 0.8),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.visibility_rounded, size: 12, color: Color(0xFF2563EB)),
+                                    const SizedBox(width: 3),
+                                    Text('View',
+                                        style: GoogleFonts.outfit(
+                                            fontSize: 11, fontWeight: FontWeight.w700, color: const Color(0xFF2563EB))),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              onTap: () => WorkerToolboxPdfHelper.openPdf(
+                                context,
+                                meetingId: meeting.id,
+                                user: user,
+                                downloadOnly: true,
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF0FDF4),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: const Color(0xFF86EFAC), width: 0.8),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.download_rounded, size: 12, color: Color(0xFF16A34A)),
+                                    const SizedBox(width: 2),
+                                    Text('Download',
+                                        style: GoogleFonts.outfit(
+                                            fontSize: 11, fontWeight: FontWeight.w700, color: const Color(0xFF16A34A))),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
                 ],
               ),
               const SizedBox(height: 10),

@@ -1,15 +1,22 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import '../../dashboards/widgets/company_admin_drawer.dart';
 import '../../auth/login/login_screen.dart';
 import '../../services/api_service.dart';
+import '../../services/app_toast.dart';
 import '../../services/realtime_location_service.dart';
 import '../../users/models/user_model.dart';
-import 'widgets/location_picker_map_modal.dart';
+import '../../projects/models/project_model.dart';
 import 'widgets/gps_radar_display_widget.dart';
 import 'toolbox_meeting_record_view.dart';
+import 'toolbox_meeting_pdf_service.dart';
 import 'widgets/conducted_meetings_tab.dart';
+import 'widgets/pre_meeting_checklist_drawer.dart';
+import 'worker/signature_pad.dart';
+import 'widgets/location_picker_map_modal.dart';
+import 'admin/admin_toolbox_service.dart' show AdminToolboxService;
 
 class ToolboxMeetingView extends StatefulWidget {
   final Map<String, dynamic>? user;
@@ -55,6 +62,46 @@ class _MeetingTypeItem {
   });
 }
 
+class MandatoryReminderItem {
+  String id;
+  String title;
+  String status; // 'Y', 'N', 'NA', or ''
+  final TextEditingController remarksController;
+  final TextEditingController correctiveActionController;
+
+  MandatoryReminderItem({
+    required this.id,
+    required this.title,
+    this.status = '',
+    String remarks = '',
+    String correctiveAction = '',
+  })  : remarksController = TextEditingController(text: remarks),
+        correctiveActionController = TextEditingController(text: correctiveAction);
+
+  void dispose() {
+    remarksController.dispose();
+    correctiveActionController.dispose();
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'status': status,
+    'remarks': remarksController.text.trim(),
+    'corrective_action': correctiveActionController.text.trim(),
+  };
+
+  factory MandatoryReminderItem.fromJson(Map<String, dynamic> json) {
+    return MandatoryReminderItem(
+      id: json['id']?.toString() ?? 'mr_${DateTime.now().microsecondsSinceEpoch}',
+      title: json['title']?.toString() ?? '',
+      status: json['status']?.toString() ?? '',
+      remarks: json['remarks']?.toString() ?? '',
+      correctiveAction: (json['corrective_action'] ?? json['correctiveAction'])?.toString() ?? '',
+    );
+  }
+}
+
 typedef _RadarWorkerItem = RadarWorkerData;
 
 class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
@@ -63,6 +110,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
 
   // Current Stepper tab (0=Setup, 1=Radar, 2=Invite, 3=Ack, 4=Brief, 5=Att., 6=Sign, 7=Conducted)
   int _currentTabIndex = 0;
+
+  // Answers from the pre-meeting checklist drawer opened by the Setup "Next" button
+  final PreMeetingChecklistData _preMeetingChecklist = PreMeetingChecklistData();
   final List<String> _tabs = const [
     'Setup',
     'Radar',
@@ -82,29 +132,106 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   // Filled with the signed-in user's name in initState
   final TextEditingController _chairpersonController = TextEditingController();
   String? _selectedConductorRole;
+  final TextEditingController _projectController = TextEditingController();
+  final TextEditingController _siteController = TextEditingController();
+  final TextEditingController _tbmNoController = TextEditingController();
+  final TextEditingController _contractorController = TextEditingController();
+  final TextEditingController _subcontractorController = TextEditingController();
+  final Set<String> _selectedSubcontractors = {};
+  final List<String> _customSubcontractors = [];
+  String? _selectedProjectId;
+  String? _selectedSiteId;
+  List<ProjectSiteItem> _sitesForSelectedProject = [];
+  bool _isLoadingSites = false;
   // Briefing content shown to invited workers (one hazard / PPE item per line)
   final TextEditingController _topicsController = TextEditingController();
   final TextEditingController _hazardsController = TextEditingController();
   final TextEditingController _ppeController = TextEditingController();
   double? _pickedLatitude;
   double? _pickedLongitude;
+  bool _isLocatingGps = false;
   String _selectedRadius = '100m'; // '25m', '50m', '100m', '150m', '200m'
 
-  int _selectedMeetingTypeIndex = 0;
+  int? _selectedMeetingTypeIndex;
+  bool _isMeetingTypesExpanded = false;
+  final List<MandatoryReminderItem> _mandatoryReminders = [];
+  final TextEditingController _drinkingWaterController = TextEditingController();
+  final TextEditingController _restAreaController = TextEditingController();
+  final TextEditingController _firstAidBoxController = TextEditingController();
+  final TextEditingController _nearestAedController = TextEditingController();
+  final TextEditingController _assemblyPointController = TextEditingController();
+
+  static final List<String> _defaultReminderTitles = [
+    'Medical fitness',
+    'Physical & mental fitness',
+    'PPE compliance',
+    'Workplace hazard checking',
+    'Tools & equipment safety',
+    'Emergency exits & first-aid availability',
+    'Hazard awareness',
+  ];
+
+  void _initMandatoryReminders() {
+    ApiService.fetchReminderTemplates().then((templates) {
+      if (!mounted) return;
+      setState(() {
+        if (_mandatoryReminders.isEmpty) {
+          if (templates.isNotEmpty) {
+            for (final t in templates) {
+              final id = t['id']?.toString() ?? 'mr_${_mandatoryReminders.length + 1}';
+              final title = t['title']?.toString() ?? '';
+              if (title.isNotEmpty) {
+                _mandatoryReminders.add(MandatoryReminderItem(id: id, title: title));
+              }
+            }
+          } else {
+            for (int i = 0; i < _defaultReminderTitles.length; i++) {
+              _mandatoryReminders.add(MandatoryReminderItem(
+                id: 'mr_${i + 1}',
+                title: _defaultReminderTitles[i],
+              ));
+            }
+          }
+        }
+      });
+    }).catchError((_) {
+      if (!mounted) return;
+      setState(() {
+        if (_mandatoryReminders.isEmpty) {
+          for (int i = 0; i < _defaultReminderTitles.length; i++) {
+            _mandatoryReminders.add(MandatoryReminderItem(
+              id: 'mr_${i + 1}',
+              title: _defaultReminderTitles[i],
+            ));
+          }
+        }
+      });
+    });
+  }
   bool _isSaving = false;
   String? _savedMeetingId;
   Map<String, dynamic>? _loadedMeetingData;
   bool _isMeetingCompleted = false;
+  /// Supervisor's digital signature (PNG data URL), taken at Complete Meeting
+  String _supervisorSignature = '';
 
+  /// TBM No in order (TBM-1, TBM-2, ...). The server gives the number when the
+  /// meeting is saved; before that the field shows the next number as a preview.
   String get _meetingReferenceCode {
-    final d = _selectedDate;
-    final dateStr = '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
-    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
-      final clean = _savedMeetingId!.replaceAll('-', '');
-      final suffix = clean.length >= 3 ? clean.substring(clean.length - 3) : '636';
-      return 'TBM-$dateStr$suffix';
+    final tbm = _tbmNoController.text.trim();
+    return tbm.isNotEmpty ? tbm : 'TBM (given on save)';
+  }
+
+  /// Shows the next TBM number for a new, not yet saved meeting.
+  Future<void> _loadNextTbmNo() async {
+    final next = await AdminToolboxService.fetchNextTbmNo();
+    if (next == null) {
+      // Usually the backend is old / not restarted: GET /toolbox-meetings/next-tbm-no missing
+      debugPrint('[ToolboxMeetingView] Could not load next TBM No from ${ApiService.baseUrl}');
     }
-    return 'TBM-${dateStr}636';
+    if (!mounted || next == null) return;
+    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) return;
+    setState(() => _tbmNoController.text = next);
   }
   bool _isLoadingMeeting = false;
   final Map<String, Map<String, dynamic>> _attendeeDetailsMap = {};
@@ -258,13 +385,18 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   void _syncTopicsController() {
-    final activeType = _meetingTypes[_selectedMeetingTypeIndex].title;
+    if (_selectedMeetingTypeIndex == null) {
+      _topicsController.text = '';
+      return;
+    }
+    final activeType = _meetingTypes[_selectedMeetingTypeIndex!].title;
     final selected = _getSelectedTopicsForType(activeType);
     _topicsController.text = selected.join('\n');
   }
 
   Future<void> _handleGenerateBriefing() async {
-    final activeType = _meetingTypes[_selectedMeetingTypeIndex].title;
+    if (_selectedMeetingTypeIndex == null) return;
+    final activeType = _meetingTypes[_selectedMeetingTypeIndex!].title;
     final selectedTopics = _getSelectedTopicsForType(activeType).toList();
 
     setState(() => _isGeneratingBriefing = true);
@@ -275,7 +407,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
         location: _locationController.text.trim(),
         shift: _selectedShift,
         chairpersonName: _chairpersonController.text.trim(),
-      ).timeout(const Duration(seconds: 4), onTimeout: () => null);
+      ).timeout(const Duration(seconds: 30), onTimeout: () => null);
 
       if (mounted) {
         setState(() {
@@ -351,6 +483,20 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   void _markWorkerAttendance(String workerId, String status) {
+    final worker = _confirmedInviteWorkers.where((w) => w.id == workerId).firstOrNull;
+    if (worker != null && !_hasAcknowledged(worker)) {
+      // Not acknowledged = Absent; cannot be marked Present
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFFEF4444),
+          content: Text(
+            '${worker.name} has not acknowledged the invite, so they are marked Absent.',
+            style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+        ),
+      );
+      return;
+    }
     setState(() {
       if (_workerAttendanceMap[workerId] == status) {
         _workerAttendanceMap.remove(workerId);
@@ -567,10 +713,80 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   /// Dynamic list of companies/subcontractors from database + radar candidates + standard companies
+  /// Only the subcontractors registered in the Sub Contractors screen (database).
+  /// Used by the Contractor / Sub Contractor dropdowns.
+  List<String> get _registeredSubcontractors {
+    final names = <String>{};
+    for (final s in ApiService.cachedSubcons ?? const []) {
+      final name = s.companyName.trim();
+      if (name.isNotEmpty) names.add(name);
+    }
+    names.addAll(_customSubcontractors);
+    final list = names.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  /// Our own company = the Main Contractor (always one company). Auto-filled:
+  /// 1. the login user's company, 2. the login user's employer in the Users list,
+  /// 3. the most common employer among our own (non-subcontractor) users,
+  /// 4. COMPANY_NAME in .env.
+  String get _ownCompanyName {
+    bool usable(String c) => c.isNotEmpty && c.toLowerCase() != 'internal';
+    final subconNames = {
+      for (final s in ApiService.cachedSubcons ?? const []) s.companyName.trim().toLowerCase(),
+    };
+
+    // 1. From the login response
+    final fromUser = (widget.user?['company_name'] ?? widget.user?['companyName'] ??
+            widget.user?['company'] ?? widget.user?['employer'] ?? '')
+        .toString()
+        .trim();
+    if (usable(fromUser)) return fromUser;
+
+    final users = ApiService.cachedUsersList;
+
+    // 2. The login user's own record in the Users list (matched by email)
+    final email = (widget.user?['email'] ?? '').toString().trim().toLowerCase();
+    if (email.isNotEmpty) {
+      for (final u in users) {
+        final c = u.company.trim();
+        if ((u.email ?? '').trim().toLowerCase() == email && usable(c) && !subconNames.contains(c.toLowerCase())) {
+          return c;
+        }
+      }
+    }
+
+    // 3. Most common employer among our own staff (not a registered subcontractor)
+    final counts = <String, int>{};
+    for (final u in users) {
+      final c = u.company.trim();
+      if (usable(c) && !subconNames.contains(c.toLowerCase())) {
+        counts[c] = (counts[c] ?? 0) + 1;
+      }
+    }
+    if (counts.isNotEmpty) {
+      return counts.entries.reduce((x, y) => y.value > x.value ? y : x).key;
+    }
+
+    // 4. Fallback: .env
+    try {
+      return (dotenv.env['COMPANY_NAME'] ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Fills Main Contractor with our own company when it is still empty.
+  void _autofillMainContractor() {
+    if (_contractorController.text.trim().isNotEmpty) return;
+    final own = _ownCompanyName;
+    if (own.isNotEmpty) _contractorController.text = own;
+  }
+
   List<String> get _availableCompanies {
     final Set<String> companies = {};
 
-    // 1. Database Subcontractors from ApiService
+    // Database Subcontractors from ApiService
     final cachedSubcons = ApiService.cachedSubcons;
     if (cachedSubcons != null) {
       for (final s in cachedSubcons) {
@@ -578,23 +794,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
         if (name.isNotEmpty) companies.add(name);
       }
     }
-
-    // 2. Companies from known candidates
-    for (final w in _radarWorkers) {
-      final comp = w.company.trim();
-      if (comp.isNotEmpty) companies.add(comp);
-    }
-
-    // 3. Standard companies fallback
-    companies.addAll(const [
-      'TechFab Pte Ltd',
-      'Singa Construction',
-      'ScaffCo Pte Ltd',
-      'Apex Builders',
-      'ElecPro Services',
-      'BuildRight SG',
-      'Penta-Ocean',
-    ]);
+    companies.addAll(_customSubcontractors);
 
     if (_manualSelectedCompany != null && _manualSelectedCompany!.trim().isNotEmpty) {
       companies.add(_manualSelectedCompany!.trim());
@@ -768,6 +968,57 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     }
   }
 
+  // Kept for reference: the GPS buttons now open the map picker instead.
+  // ignore: unused_element
+  Future<void> _fetchAndApplyLiveGps({bool showFeedback = false}) async {
+    if (!mounted) return;
+    setState(() => _isLocatingGps = true);
+    try {
+      final loc = await RealtimeLocationService.instance.acquireRealtimeLocation(
+        forceRefresh: true,
+        openSettingsIfDisabled: showFeedback,
+      );
+      if (loc != null && mounted) {
+        final addr = loc.address.isNotEmpty
+            ? loc.address
+            : '${loc.latitude.toStringAsFixed(5)}, ${loc.longitude.toStringAsFixed(5)}';
+        setState(() {
+          _pickedLatitude = loc.latitude;
+          _pickedLongitude = loc.longitude;
+          _locationController.text = addr;
+          _isLocatingGps = false;
+        });
+        _loadBackendRadarWorkers();
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF10B981),
+              content: Row(
+                children: [
+                  const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Live GPS: $addr',
+                      style: GoogleFonts.outfit(fontWeight: FontWeight.w600, color: Colors.white),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+      } else {
+        if (mounted) setState(() => _isLocatingGps = false);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _isLocatingGps = false);
+    }
+  }
+
   void _loadFallbackCandidates() {
     final maxR = _parsedRadiusMeters;
     // Real-world fixed distances on site
@@ -826,6 +1077,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   void _syncSelectionWithRange() {
+    // Once the invites are sent (meeting saved) never drop invited workers,
+    // even if they are no longer near the radar.
+    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) return;
     final inRangeIds = _inRangeWorkers.map((w) => w.id).toSet();
     // Only keep selections that are still in range OR manually added/included
     _selectedWorkerIds.removeWhere((id) => !inRangeIds.contains(id) && !_manualWorkerIds.contains(id));
@@ -921,23 +1175,22 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       duration: const Duration(seconds: 2),
     )..repeat();
     _selectedWorkerIds.clear();
-    final signedInName =
-        (widget.user?['username'] ?? widget.user?['name'] ?? '').toString().trim();
-    final signedInRole =
-        (widget.user?['role'] ?? widget.user?['signin_role_name'] ?? 'Superadmin').toString().trim();
-    final signedInCompany =
-        (widget.user?['employer'] ?? widget.user?['company'] ?? 'Internal').toString().trim();
-    if (signedInName.isNotEmpty) {
-      _chairpersonController.text = signedInName;
-      _selectedConductorRole = '$signedInRole · $signedInCompany';
-    } else {
-      _chairpersonController.text = 'Manikandan';
-      _selectedConductorRole = 'Superadmin · Internal';
+    _initMandatoryReminders();
+    // New meeting starts empty: Project, Contractor, Sub Contractor, Location and
+    // Conducted by are filled in by the user. Only the system TBM No is generated.
+    // Next TBM number (only for a new meeting; a continued meeting loads its own)
+    if (widget.meetingId == null || widget.meetingId!.isEmpty) {
+      _loadNextTbmNo();
     }
+    // Preload projects for the Project picker (nothing is selected automatically)
+    ApiService.fetchProjects().then((_) {
+      if (mounted) setState(() {});
+    });
     _manualNameController.addListener(_onManualNameChanged);
     _loadFallbackCandidates();
     _loadBackendRadarWorkers();
-    // Pre-lock high-accuracy satellite GPS in background and reload real worker distances
+    // Get GPS in the background for radar distances only; the Location field
+    // stays empty until the user taps "Auto-detect GPS".
     RealtimeLocationService.instance.acquireRealtimeLocation().then((_) {
       if (mounted) _loadBackendRadarWorkers();
     });
@@ -946,11 +1199,11 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       if (mounted) setState(() {});
     });
     ApiService.fetchSubcontractors().then((_) {
-      if (mounted) setState(() {});
+      if (mounted) setState(_autofillMainContractor);
     });
     // Real employees, so Manual Add can link a worker to their login account
     ApiService.fetchUsers().then((_) {
-      if (mounted) setState(() {});
+      if (mounted) setState(_autofillMainContractor);
     });
     _syncTopicsController();
     _loadExistingMeeting(meetingId: widget.meetingId);
@@ -967,6 +1220,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       if (mounted) {
         setState(() {
           _selectedWorkerIds.clear();
+    _initMandatoryReminders();
           _isLoadingMeeting = false;
         });
       }
@@ -984,6 +1238,74 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     } finally {
       if (mounted) {
         setState(() => _isLoadingMeeting = false);
+      }
+    }
+  }
+
+  // ── Pre-meeting checklist <-> saved meeting ──
+  // The drawer answers are kept in safety_health_provisions so the PDF still
+  // shows them after the meeting is reopened (picker, sign out / sign in).
+  static const List<String> _checklistKeys = ['medical', 'physical'];
+
+  List<TextEditingController> get _provisionControllers => [
+        _drinkingWaterController,
+        _restAreaController,
+        _firstAidBoxController,
+        _nearestAedController,
+        _assemblyPointController,
+      ];
+
+  /// {'medical': 'Y', 'physical': 'NA'} from the drawer answers.
+  Map<String, String> _checklistAnswersJson() {
+    final out = <String, String>{};
+    for (var i = 0; i < PreMeetingChecklistData.mandatoryReminders.length && i < _checklistKeys.length; i++) {
+      final answer = (_preMeetingChecklist.answers[PreMeetingChecklistData.mandatoryReminders[i]] ?? '').trim();
+      if (answer.isNotEmpty) out[_checklistKeys[i]] = answer;
+    }
+    return out;
+  }
+
+  /// Everything kept in the meeting's safety_health_provisions column:
+  /// the 5 provisions, the checklist answers and the supervisor signature.
+  Map<String, dynamic> _provisionsJson() => {
+        'drinking_water_location': _drinkingWaterController.text.trim(),
+        'rest_area_location': _restAreaController.text.trim(),
+        'first_aid_box': _firstAidBoxController.text.trim(),
+        'nearest_aed': _nearestAedController.text.trim(),
+        'emergency_assembly_point': _assemblyPointController.text.trim(),
+        'mandatory_checks': _checklistAnswersJson(),
+        if (_supervisorSignature.isNotEmpty) 'supervisor_signature': _supervisorSignature,
+      };
+
+  /// Copies the drawer values into the Setup fields that are saved with the
+  /// meeting, and saves them right away if the meeting already exists.
+  void _syncChecklistToSetup() {
+    final controllers = _provisionControllers;
+    for (var i = 0; i < PreMeetingChecklistData.provisions.length && i < controllers.length; i++) {
+      controllers[i].text = (_preMeetingChecklist.provisionValues[PreMeetingChecklistData.provisions[i]] ?? '').trim();
+    }
+    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+      ApiService.updateToolboxMeeting(_savedMeetingId!, {
+        'safety_health_provisions': _provisionsJson(),
+      }).catchError((e) {
+        debugPrint('[ToolboxMeetingView] Checklist save failed: $e');
+        return <String, dynamic>{};
+      });
+    }
+  }
+
+  /// Fills the drawer from a loaded meeting so reopening it keeps the answers.
+  void _restoreChecklistFromSetup(dynamic savedChecks) {
+    final controllers = _provisionControllers;
+    for (var i = 0; i < PreMeetingChecklistData.provisions.length && i < controllers.length; i++) {
+      _preMeetingChecklist.provisionValues[PreMeetingChecklistData.provisions[i]] = controllers[i].text.trim();
+    }
+    if (savedChecks is Map) {
+      for (var i = 0; i < PreMeetingChecklistData.mandatoryReminders.length && i < _checklistKeys.length; i++) {
+        final answer = (savedChecks[_checklistKeys[i]] ?? '').toString().trim().toUpperCase();
+        if (answer.isNotEmpty) {
+          _preMeetingChecklist.answers[PreMeetingChecklistData.mandatoryReminders[i]] = answer;
+        }
       }
     }
   }
@@ -1026,6 +1348,34 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       if (meeting['shift'] != null && meeting['shift'].toString().trim().isNotEmpty) {
         _selectedShift = meeting['shift'].toString().trim();
       }
+      if (meeting['tbm_no'] != null && meeting['tbm_no'].toString().trim().isNotEmpty) {
+        _tbmNoController.text = meeting['tbm_no'].toString().trim();
+      }
+      if (meeting['contractor'] != null && meeting['contractor'].toString().trim().isNotEmpty) {
+        _contractorController.text = meeting['contractor'].toString().trim();
+      }
+      if ((meeting['sub_contractor'] ?? meeting['subcontractor']) != null &&
+          (meeting['sub_contractor'] ?? meeting['subcontractor']).toString().trim().isNotEmpty) {
+        final raw = (meeting['sub_contractor'] ?? meeting['subcontractor']).toString().trim();
+        _subcontractorController.text = raw;
+        _selectedSubcontractors.clear();
+        _selectedSubcontractors.addAll(raw.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty));
+      }
+      if (meeting['project_name'] != null && meeting['project_name'].toString().trim().isNotEmpty) {
+        _projectController.text = meeting['project_name'].toString().trim();
+      }
+      if (meeting['project_id'] != null) {
+        _selectedProjectId = meeting['project_id'].toString();
+      }
+      if (meeting['site_name'] != null && meeting['site_name'].toString().trim().isNotEmpty) {
+        _siteController.text = meeting['site_name'].toString().trim();
+      }
+      if (meeting['site_id'] != null) {
+        _selectedSiteId = meeting['site_id'].toString();
+      }
+      if (_selectedProjectId != null && _selectedProjectId!.isNotEmpty) {
+        _fetchSitesForProject(_selectedProjectId!, _projectController.text.trim());
+      }
       if (meeting['latitude'] != null) {
         _pickedLatitude = double.tryParse(meeting['latitude'].toString());
       }
@@ -1046,7 +1396,8 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
             .where((t) => t.isNotEmpty)
             .toList();
         if (parsedTopics.isNotEmpty) {
-          final activeType = meeting['meeting_type']?.toString() ?? _meetingTypes[_selectedMeetingTypeIndex].title;
+          final activeType = meeting['meeting_type']?.toString() ??
+              (_selectedMeetingTypeIndex != null ? _meetingTypes[_selectedMeetingTypeIndex!].title : 'Toolbox Meeting');
           _selectedTopicsByMeetingType[activeType] = parsedTopics.toSet();
           _topicsController.text = parsedTopics.join('\n');
         }
@@ -1061,6 +1412,31 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
             _discussedTopics.add(d.toString().trim());
           }
         }
+      }
+
+      // Parse mandatory_reminders dynamically from server
+      if (meeting['mandatory_reminders'] != null && meeting['mandatory_reminders'] is List && (meeting['mandatory_reminders'] as List).isNotEmpty) {
+        for (final r in _mandatoryReminders) {
+          r.dispose();
+        }
+        _mandatoryReminders.clear();
+        for (final item in meeting['mandatory_reminders']) {
+          if (item is Map) {
+            _mandatoryReminders.add(MandatoryReminderItem.fromJson(Map<String, dynamic>.from(item)));
+          }
+        }
+      }
+
+      // Parse safety_health_provisions dynamically from server
+      if (meeting['safety_health_provisions'] != null && meeting['safety_health_provisions'] is Map) {
+        final shp = Map<String, dynamic>.from(meeting['safety_health_provisions']);
+        _drinkingWaterController.text = (shp['drinking_water_location'] ?? '').toString();
+        _restAreaController.text = (shp['rest_area_location'] ?? '').toString();
+        _firstAidBoxController.text = (shp['first_aid_box'] ?? '').toString();
+        _nearestAedController.text = (shp['nearest_aed'] ?? '').toString();
+        _assemblyPointController.text = (shp['emergency_assembly_point'] ?? '').toString();
+        _restoreChecklistFromSetup(shp['mandatory_checks']);
+        _supervisorSignature = (shp['supervisor_signature'] ?? '').toString();
       }
 
       // Setup tab remains clean & blank for new meeting creation.
@@ -1136,6 +1512,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     setState(() {
       _savedMeetingId = null;
       _selectedWorkerIds.clear();
+    _initMandatoryReminders();
       _manualWorkers.clear();
       _manualWorkerIds.clear();
       _attendeeDetailsMap.clear();
@@ -1145,7 +1522,26 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       _generatedBriefing = null;
       _isMeetingCompleted = false;
       _currentTabIndex = 0;
+      // Clear the meeting details so the user fills them in
+      _projectController.clear();
+      _selectedProjectId = null;
+      _siteController.clear();
+      _selectedSiteId = null;
+      _sitesForSelectedProject = [];
+      _contractorController.clear();
+      _autofillMainContractor(); // Main Contractor = our own company
+      _subcontractorController.clear();
+      _selectedSubcontractors.clear();
+      _locationController.clear();
+      _pickedLatitude = null;
+      _pickedLongitude = null;
+      _chairpersonController.clear();
+      _selectedConductorRole = null;
+      _selectedDate = DateTime.now();
+      _selectedTime = TimeOfDay.now();
+      _tbmNoController.clear();
     });
+    _loadNextTbmNo();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Started a fresh new meeting. Fill in details to proceed.'),
@@ -1211,6 +1607,11 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     _manualNameController.removeListener(_onManualNameChanged);
     _locationController.dispose();
     _chairpersonController.dispose();
+    _projectController.dispose();
+    _siteController.dispose();
+    _tbmNoController.dispose();
+    _contractorController.dispose();
+    _subcontractorController.dispose();
     _topicsController.dispose();
     _hazardsController.dispose();
     _ppeController.dispose();
@@ -1218,6 +1619,14 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     _customTopicInputController.dispose();
     _qrInputController.dispose();
     _radarPulseController.dispose();
+    for (final r in _mandatoryReminders) {
+      r.dispose();
+    }
+    _drinkingWaterController.dispose();
+    _restAreaController.dispose();
+    _firstAidBoxController.dispose();
+    _nearestAedController.dispose();
+    _assemblyPointController.dispose();
     super.dispose();
   }
 
@@ -1333,11 +1742,24 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
       return;
     }
 
+    if (_selectedMeetingTypeIndex == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFFEF4444),
+          content: Text(
+            'Please select a Meeting Type before proceeding.',
+            style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSaving = true);
     try {
       final loc = RealtimeLocationService.instance.currentLocation;
       final radius = _parsedRadiusMeters;
-      final activeType = _meetingTypes[_selectedMeetingTypeIndex];
+      final activeType = _meetingTypes[_selectedMeetingTypeIndex!];
 
       final meetingData = <String, dynamic>{
         'title': activeType.title,
@@ -1345,10 +1767,27 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
         'shift': _selectedShift,
         'meeting_date': '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}',
         'meeting_time': _formatTime(_selectedTime),
-        'location_name': _locationController.text.trim(),
+        'location_name': _locationController.text.trim().isNotEmpty
+            ? _locationController.text.trim()
+            : _siteController.text.trim(),
         'chairperson_name': _chairpersonController.text.trim(),
         'topics': _topicsController.text.trim(),
+        'project_id': _selectedProjectId,
+        'project_name': _projectController.text.trim(),
+        'site_id': _selectedSiteId,
+        'site_name': _siteController.text.trim(),
+        'contractor': _contractorController.text.trim(),
+        'sub_contractor': _selectedSubcontractors.isNotEmpty
+            ? _selectedSubcontractors.join(', ')
+            : _subcontractorController.text.trim(),
+        'subcontractor': _selectedSubcontractors.isNotEmpty
+            ? _selectedSubcontractors.join(', ')
+            : _subcontractorController.text.trim(),
+        'subcontractors': _selectedSubcontractors.toList(),
+        'tbm_no': _tbmNoController.text.trim(),
         'discussed_topics': _discussedTopics.toList(),
+        'mandatory_reminders': _mandatoryReminders.map((r) => r.toJson()).toList(),
+        'safety_health_provisions': _provisionsJson(),
         'hazards': _linesOf(_hazardsController),
         'ppe_required': _linesOf(_ppeController),
         'radius_meters': radius,
@@ -1397,6 +1836,11 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
         final res = await ApiService.createToolboxMeeting(meetingData);
         if (res['success'] == true) {
           _savedMeetingId = res['data']?['id']?.toString();
+          // Use the TBM number the server gave this meeting
+          final savedTbmNo = res['data']?['tbm_no']?.toString().trim();
+          if (savedTbmNo != null && savedTbmNo.isNotEmpty) {
+            _tbmNoController.text = savedTbmNo;
+          }
           // Clear Setup form so it remains blank for future meetings
           _locationController.clear();
           _topicsController.clear();
@@ -1459,9 +1903,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
             child: _buildCurrentTabContent(),
           ),
 
-          // Bottom Action Button: Scan for Nearby Workers →
-          // (hidden on the Conducted tab, which only shows past meetings)
-          if (_currentTabIndex != 7) _buildBottomAction(),
+          // Bottom Action Button: Confirm, Proceed, etc.
+          // (Tab 0 uses the compact "Next" button in the content area; Tab 7 is past meetings)
+          if (_currentTabIndex != 0 && _currentTabIndex != 7) _buildBottomAction(),
         ],
       ),
     );
@@ -1471,7 +1915,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   // TOP NAVY HEADER
   // ----------------------------------------------------
   Widget _buildTopNavyHeader() {
-    final activeTypeName = _meetingTypes[_selectedMeetingTypeIndex].title;
+    final activeTypeName = _selectedMeetingTypeIndex != null
+        ? _meetingTypes[_selectedMeetingTypeIndex!].title
+        : 'Toolbox Meeting';
 
     return Container(
       color: const Color(0xFF09112A),
@@ -1628,38 +2074,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                         ),
                       ),
 
-                      // Golden "+ New Meeting" Chip
-                      if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty)
-                        InkWell(
-                          onTap: _startFreshNewMeeting,
-                          borderRadius: BorderRadius.circular(10),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF59E0B).withValues(alpha: 0.18),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: const Color(0xFFF59E0B).withValues(alpha: 0.6),
-                                width: 1,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.add_rounded, color: Color(0xFFF59E0B), size: 15),
-                                const SizedBox(width: 4),
-                                Text(
-                                  'New',
-                                  style: GoogleFonts.outfit(
-                                    color: const Color(0xFFFBBF24),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
+
                     ],
                   ),
                 ],
@@ -2205,8 +2620,1059 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     );
   }
 
+  void _showProjectSelectionSheet() {
+    final searchCtrl = TextEditingController();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setModalState) {
+            final query = searchCtrl.text.trim().toLowerCase();
+            final projs = (ApiService.cachedProjects ?? []).where((p) {
+              if (query.isEmpty) return true;
+              return p.name.toLowerCase().contains(query) ||
+                  (p.location ?? '').toLowerCase().contains(query) ||
+                  (p.code ?? '').toLowerCase().contains(query);
+            }).toList();
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Select Project',
+                              style: GoogleFonts.outfit(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: const Color(0xFF0F172A),
+                              ),
+                            ),
+                            Text(
+                              'Active construction and site projects',
+                              style: GoogleFonts.outfit(
+                                color: const Color(0xFF64748B),
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          color: const Color(0xFF94A3B8),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Container(
+                      height: 42,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.search_rounded, size: 18, color: Color(0xFF94A3B8)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: searchCtrl,
+                              onChanged: (_) => setModalState(() {}),
+                              style: GoogleFonts.outfit(fontSize: 13, color: const Color(0xFF0F172A)),
+                              decoration: const InputDecoration(
+                                hintText: 'Search project name or site...',
+                                border: InputBorder.none,
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Flexible(
+                    child: projs.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              children: [
+                                Text(
+                                  'No other projects found',
+                                  style: GoogleFonts.outfit(
+                                    color: const Color(0xFF94A3B8),
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                InkWell(
+                                  onTap: () {
+                                    setState(() {
+                                      _projectController.text = 'Bedok North Infrastructure Project';
+                                      _selectedProjectId = null;
+                                      _siteController.clear();
+                                      _selectedSiteId = null;
+                                      _sitesForSelectedProject = [];
+                                    });
+                                    Navigator.of(ctx).pop();
+                                    _fetchSitesForProject('', 'Bedok North Infrastructure Project');
+                                  },
+                                  child: Text(
+                                    'Use: Bedok North Infrastructure Project',
+                                    style: GoogleFonts.outfit(
+                                      color: const Color(0xFF4F46E5),
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : ListView.separated(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            itemCount: projs.length,
+                            separatorBuilder: (context, index) =>
+                                const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                            itemBuilder: (context, idx) {
+                              final p = projs[idx];
+                              final isSelected = _selectedProjectId == p.id ||
+                                  _projectController.text.trim() == p.name;
+                              return InkWell(
+                                onTap: () {
+                                  setState(() {
+                                    _projectController.text = p.name;
+                                    _selectedProjectId = p.id;
+                                    _siteController.clear();
+                                    _selectedSiteId = null;
+                                    _sitesForSelectedProject = [];
+                                    if (p.location != null &&
+                                        p.location!.trim().isNotEmpty &&
+                                        _locationController.text.isEmpty) {
+                                      _locationController.text = p.location!.trim();
+                                    }
+                                  });
+                                  Navigator.of(ctx).pop();
+                                  _fetchSitesForProject(p.id, p.name);
+                                },
+                                borderRadius: BorderRadius.circular(10),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 11),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 36,
+                                        height: 36,
+                                        decoration: BoxDecoration(
+                                          color: isSelected
+                                              ? const Color(0xFF4F46E5)
+                                              : const Color(0xFFEEF2FF),
+                                          borderRadius:
+                                              BorderRadius.circular(9),
+                                        ),
+                                        child: Icon(
+                                          Icons.business_rounded,
+                                          size: 18,
+                                          color: isSelected
+                                              ? Colors.white
+                                              : const Color(0xFF4F46E5),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              p.name,
+                                              style: GoogleFonts.outfit(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: const Color(0xFF0F172A),
+                                              ),
+                                            ),
+                                            Text(
+                                              p.location ?? 'Active Site Project',
+                                              style: GoogleFonts.outfit(
+                                                color: const Color(0xFF64748B),
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (isSelected)
+                                        const Icon(
+                                          Icons.check_circle_rounded,
+                                          color: Color(0xFF4F46E5),
+                                          size: 20,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                  SizedBox(height: MediaQuery.of(ctx).padding.bottom + 12),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _fetchSitesForProject(String projectId, String projectName) async {
+    setState(() => _isLoadingSites = true);
+    try {
+      final token = widget.user?['token'] ?? widget.user?['accessToken'];
+      final sites = await ApiService.fetchSitesForProjectApi(
+        projectId: projectId,
+        token: token?.toString(),
+        projectName: projectName,
+      );
+      if (mounted) {
+        setState(() {
+          _sitesForSelectedProject = sites;
+          _isLoadingSites = false;
+          if (sites.length == 1 && _selectedSiteId == null) {
+            _selectedSiteId = sites.first.siteId;
+            _siteController.text = sites.first.name;
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoadingSites = false);
+      }
+    }
+  }
+
+  void _showSiteSelectionSheet() {
+    if (_selectedProjectId == null && _projectController.text.trim().isEmpty) {
+      AppToast.info(context, 'Please select a Project first.', title: 'Select Project');
+      _showProjectSelectionSheet();
+      return;
+    }
+
+    final searchCtrl = TextEditingController();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setModalState) {
+            final query = searchCtrl.text.trim().toLowerCase();
+            final sites = _sitesForSelectedProject.where((s) {
+              if (query.isEmpty) return true;
+              return s.name.toLowerCase().contains(query) ||
+                  s.description.toLowerCase().contains(query);
+            }).toList();
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Select Site',
+                                style: GoogleFonts.outfit(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFF0F172A),
+                                ),
+                              ),
+                              Text(
+                                'Sites under: ${_projectController.text.trim().isNotEmpty ? _projectController.text.trim() : "Selected Project"}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.outfit(
+                                  color: const Color(0xFF64748B),
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          color: const Color(0xFF94A3B8),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Container(
+                      height: 42,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.search_rounded, size: 18, color: Color(0xFF94A3B8)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: searchCtrl,
+                              onChanged: (_) => setModalState(() {}),
+                              style: GoogleFonts.outfit(fontSize: 13, color: const Color(0xFF0F172A)),
+                              decoration: const InputDecoration(
+                                hintText: 'Search site name or zone...',
+                                border: InputBorder.none,
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_isLoadingSites)
+                    const Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Center(
+                        child: CircularProgressIndicator(color: Color(0xFF4F46E5)),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: sites.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                children: [
+                                  Icon(Icons.location_off_outlined, size: 36, color: Colors.grey.shade400),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'No specific sites found for this project',
+                                    textAlign: TextAlign.center,
+                                    style: GoogleFonts.outfit(
+                                      color: const Color(0xFF64748B),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  InkWell(
+                                    onTap: () {
+                                      setState(() {
+                                        _siteController.text = 'Main Site (${_projectController.text.trim()})';
+                                        _selectedSiteId = null;
+                                        if (_locationController.text.isEmpty) {
+                                          _locationController.text = _siteController.text;
+                                        }
+                                      });
+                                      Navigator.of(ctx).pop();
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFEEF2FF),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        'Use: Main Site',
+                                        style: GoogleFonts.outfit(
+                                          color: const Color(0xFF4F46E5),
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : ListView.separated(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                              itemCount: sites.length,
+                              separatorBuilder: (context, index) =>
+                                  const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                              itemBuilder: (context, idx) {
+                                final s = sites[idx];
+                                final isSelected = _selectedSiteId == s.siteId ||
+                                    _siteController.text.trim() == s.name;
+                                return InkWell(
+                                  onTap: () {
+                                    setState(() {
+                                      _siteController.text = s.name;
+                                      _selectedSiteId = s.siteId;
+                                      if (_locationController.text.isEmpty) {
+                                        _locationController.text = s.name;
+                                      }
+                                    });
+                                    Navigator.of(ctx).pop();
+                                  },
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12, vertical: 11),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 36,
+                                          height: 36,
+                                          decoration: BoxDecoration(
+                                            color: isSelected
+                                                ? const Color(0xFF059669)
+                                                : const Color(0xFFECFDF5),
+                                            borderRadius: BorderRadius.circular(9),
+                                          ),
+                                          child: Icon(
+                                            Icons.location_on_rounded,
+                                            size: 18,
+                                            color: isSelected
+                                                ? Colors.white
+                                                : const Color(0xFF059669),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                s.name,
+                                                style: GoogleFonts.outfit(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: const Color(0xFF0F172A),
+                                                ),
+                                              ),
+                                              if (s.description.isNotEmpty)
+                                                Text(
+                                                  s.description,
+                                                  style: GoogleFonts.outfit(
+                                                    color: const Color(0xFF64748B),
+                                                    fontSize: 11.5,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (isSelected)
+                                          const Icon(
+                                            Icons.check_circle_rounded,
+                                            color: Color(0xFF059669),
+                                            size: 20,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  SizedBox(height: MediaQuery.of(ctx).padding.bottom + 12),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  String get _contractorSubcontractorDisplayText {
+    final contractor = _contractorController.text.trim();
+    final subCount = _selectedSubcontractors.length;
+    if (contractor.isEmpty && subCount == 0) {
+      return 'Select Contractor / Subcontractor';
+    }
+    if (contractor.isNotEmpty && subCount == 0) {
+      return contractor;
+    }
+    if (contractor.isEmpty && subCount > 0) {
+      return subCount == 1 ? _selectedSubcontractors.first : '$subCount Subcontractors';
+    }
+    return '$contractor + $subCount Subcon${subCount > 1 ? "s" : ""}';
+  }
+
+  void _showContractorSubcontractorSelectionSheet() {
+    final searchCtrl = TextEditingController();
+    final customNameCtrl = TextEditingController();
+    bool isCustomMode = false;
+    String customType = 'Subcontractor'; // 'Contractor' or 'Subcontractor'
+
+    // Temporary selections while sheet is open
+    // Main Contractor is our own company (fixed); subcontractors are chosen from the list
+    final ownCompany = _ownCompanyName;
+    String tempContractor = ownCompany.isNotEmpty ? ownCompany : _contractorController.text.trim();
+    final tempSubcontractors = Set<String>.from(_selectedSubcontractors);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setModalState) {
+            final query = searchCtrl.text.trim().toLowerCase();
+            final allSubcons = _registeredSubcontractors
+                .where((c) => tempContractor.isEmpty || c.toLowerCase().trim() != tempContractor.toLowerCase().trim())
+                .toList();
+            // Auto-exclude selected Main Contractor from Subcontractors set
+            if (tempContractor.isNotEmpty) {
+              tempSubcontractors.removeWhere((s) => s.toLowerCase().trim() == tempContractor.toLowerCase().trim());
+            }
+            final filteredSubcons = query.isEmpty
+                ? allSubcons
+                : allSubcons.where((c) => c.toLowerCase().contains(query)).toList();
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+
+                  // Header
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Contractor / Subcontractor',
+                              style: GoogleFonts.outfit(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: const Color(0xFF0F172A),
+                              ),
+                            ),
+                            Text(
+                              '1 Main Contractor • Multiple Subcontractors',
+                              style: GoogleFonts.outfit(
+                                color: const Color(0xFF64748B),
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          color: const Color(0xFF94A3B8),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  if (!isCustomMode) ...[
+                    // 1. MAIN CONTRACTOR SECTION (Single select)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                'MAIN CONTRACTOR (1 COMPANY)',
+                                style: GoogleFonts.outfit(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFF1D4ED8),
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                              const Spacer(),
+                              if (ownCompany.isNotEmpty)
+                                const Icon(Icons.lock_outline_rounded, size: 14, color: Color(0xFF94A3B8))
+                              else if (tempContractor.isNotEmpty)
+                                InkWell(
+                                  onTap: () => setModalState(() => tempContractor = ''),
+                                  child: Text(
+                                    'Clear',
+                                    style: GoogleFonts.outfit(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: const Color(0xFFEF4444),
+                                    ),
+                                  ),
+                                )
+                              else
+                                InkWell(
+                                  onTap: () => setModalState(() {
+                                    isCustomMode = true;
+                                    customType = 'Contractor';
+                                  }),
+                                  child: Text(
+                                    '+ Custom',
+                                    style: GoogleFonts.outfit(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: const Color(0xFF1D4ED8),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: tempContractor.isNotEmpty
+                                    ? const Color(0xFF93C5FD)
+                                    : const Color(0xFFE2E8F0),
+                              ),
+                            ),
+                            // Read-only: one company = one Main Contractor (not picked from the subcontractor list)
+                            child: InkWell(
+                              onTap: ownCompany.isNotEmpty || tempContractor.isNotEmpty
+                                  ? null
+                                  : () => setModalState(() {
+                                        isCustomMode = true;
+                                        customType = 'Contractor';
+                                      }),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.business_rounded,
+                                      size: 16,
+                                      color: tempContractor.isNotEmpty ? const Color(0xFF1D4ED8) : const Color(0xFF64748B),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        tempContractor.isNotEmpty ? tempContractor : 'Tap to enter your company name',
+                                        style: GoogleFonts.outfit(
+                                          fontSize: 13,
+                                          fontWeight: tempContractor.isNotEmpty ? FontWeight.w600 : FontWeight.w400,
+                                          color: tempContractor.isNotEmpty ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 14),
+
+                    // 2. SUBCONTRACTORS SECTION (Multi select)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'SUBCONTRACTOR(S) (MULTI-SELECT)',
+                            style: GoogleFonts.outfit(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF006837),
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              Text(
+                                '${tempSubcontractors.length} of ${allSubcons.length}',
+                                style: GoogleFonts.outfit(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF64748B),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () {
+                                  setModalState(() {
+                                    if (tempSubcontractors.length == allSubcons.length) {
+                                      tempSubcontractors.clear();
+                                    } else {
+                                      tempSubcontractors.addAll(allSubcons);
+                                    }
+                                  });
+                                },
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                child: Text(
+                                  tempSubcontractors.length == allSubcons.length ? 'Clear All' : 'Select All',
+                                  style: GoogleFonts.outfit(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: const Color(0xFF006837),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+
+                    // Search Subcontractors Bar
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: Container(
+                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.search_rounded, size: 16, color: Color(0xFF94A3B8)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: TextField(
+                                controller: searchCtrl,
+                                onChanged: (_) => setModalState(() {}),
+                                style: GoogleFonts.outfit(fontSize: 12.5, color: const Color(0xFF0F172A)),
+                                decoration: const InputDecoration(
+                                  hintText: 'Search subcontractors...',
+                                  border: InputBorder.none,
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+
+                    // Subcontractors List with Checkboxes
+                    Flexible(
+                      child: filteredSubcons.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: Text(
+                                'No subcontractor matches "$query"',
+                                style: GoogleFonts.outfit(
+                                  color: const Color(0xFF94A3B8),
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            )
+                          : ListView.separated(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                              itemCount: filteredSubcons.length,
+                              separatorBuilder: (context, index) =>
+                                  const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                              itemBuilder: (context, idx) {
+                                final company = filteredSubcons[idx];
+                                final isSelected = tempSubcontractors.contains(company);
+                                return InkWell(
+                                  onTap: () {
+                                    setModalState(() {
+                                      if (isSelected) {
+                                        tempSubcontractors.remove(company);
+                                      } else {
+                                        tempSubcontractors.add(company);
+                                      }
+                                    });
+                                  },
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 9),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          isSelected
+                                              ? Icons.check_box_rounded
+                                              : Icons.check_box_outline_blank_rounded,
+                                          color: isSelected
+                                              ? const Color(0xFF006837)
+                                              : const Color(0xFF94A3B8),
+                                          size: 20,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Container(
+                                          width: 28,
+                                          height: 28,
+                                          decoration: BoxDecoration(
+                                            color: isSelected
+                                                ? const Color(0xFFECFDF5)
+                                                : const Color(0xFFF1F5F9),
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: Text(
+                                            company.isNotEmpty ? company[0].toUpperCase() : 'S',
+                                            style: GoogleFonts.outfit(
+                                              color: isSelected
+                                                  ? const Color(0xFF006837)
+                                                  : const Color(0xFF475569),
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            company,
+                                            style: GoogleFonts.outfit(
+                                              fontSize: 13,
+                                              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                              color: const Color(0xFF0F172A),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+
+                    // Bottom Bar: Add Custom link + Confirm Button
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(ctx).padding.bottom + 12),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () => setModalState(() {
+                              isCustomMode = true;
+                              customType = 'Subcontractor';
+                            }),
+                            icon: const Icon(Icons.add_rounded, size: 18, color: Color(0xFF006837)),
+                            label: Text(
+                              'Add Custom Subcon',
+                              style: GoogleFonts.outfit(
+                                color: const Color(0xFF006837),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          ElevatedButton(
+                            onPressed: () {
+                              setState(() {
+                                _contractorController.text = tempContractor;
+                                _selectedSubcontractors.clear();
+                                _selectedSubcontractors.addAll(tempSubcontractors);
+                                _subcontractorController.text = _selectedSubcontractors.join(', ');
+                              });
+                              Navigator.of(ctx).pop();
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF1E1B4B),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              elevation: 2,
+                            ),
+                            child: Text(
+                              'Confirm Selection',
+                              style: GoogleFonts.outfit(fontWeight: FontWeight.w700, fontSize: 13),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ] else ...[
+                    // Custom Add Form
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(20, 10, 20, MediaQuery.of(ctx).padding.bottom + 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Enter $customType Name',
+                            style: GoogleFonts.outfit(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF475569),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Container(
+                            height: 46,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: const Color(0xFFCBD5E1)),
+                            ),
+                            child: TextField(
+                              controller: customNameCtrl,
+                              autofocus: true,
+                              style: GoogleFonts.outfit(fontSize: 14, fontWeight: FontWeight.w600),
+                              decoration: InputDecoration(
+                                border: InputBorder.none,
+                                hintText: customType == 'Contractor'
+                                    ? 'e.g. Woh Hup Pte Ltd'
+                                    : 'e.g. Apex Electricals Pte Ltd',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              TextButton(
+                                onPressed: () => setModalState(() => isCustomMode = false),
+                                child: Text('Back to List', style: GoogleFonts.outfit(color: const Color(0xFF64748B))),
+                              ),
+                              const Spacer(),
+                              ElevatedButton(
+                                onPressed: () {
+                                  final name = customNameCtrl.text.trim();
+                                  if (name.isNotEmpty) {
+                                    setModalState(() {
+                                      if (customType == 'Contractor') {
+                                        tempContractor = name;
+                                      } else {
+                                        tempSubcontractors.add(name);
+                                        if (!_customSubcontractors.contains(name)) {
+                                          _customSubcontractors.add(name);
+                                        }
+                                      }
+                                      customNameCtrl.clear();
+                                      isCustomMode = false;
+                                    });
+                                  }
+                                },
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF006837),
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                child: Text('Add & Select', style: GoogleFonts.outfit(fontWeight: FontWeight.w700)),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+
+
   void _onMeetingTypeChanged(int newIndex) {
-    if (_selectedMeetingTypeIndex == newIndex) return;
+    if (_selectedMeetingTypeIndex == newIndex) {
+      // Toggle unselect when tapping the currently selected meeting type
+      setState(() {
+        _selectedMeetingTypeIndex = null;
+        _syncTopicsController();
+      });
+      return;
+    }
     setState(() {
       _selectedMeetingTypeIndex = newIndex;
       _syncTopicsController();
@@ -2263,7 +3729,406 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
               ),
               const SizedBox(height: 14),
 
-              // Date & Time Row
+              // 1. Project / Site Linked Selection
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Project / Site',
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF64748B),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // TBM No Tooltip Badge next to Project
+                      Tooltip(
+                        triggerMode: TooltipTriggerMode.tap,
+                        message: _tbmNoController.text.trim().isNotEmpty
+                            ? 'TBM No: ${_tbmNoController.text.trim()}'
+                            : 'TBM No: Auto-generated on save',
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E1B4B),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        textStyle: GoogleFonts.outfit(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        child: InkWell(
+                          onTap: () {
+                            if (_tbmNoController.text.trim().isEmpty) _loadNextTbmNo();
+                          },
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: const Color(0xFFFDE68A)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.tag_rounded, size: 12, color: Color(0xFFD97706)),
+                                const SizedBox(width: 3),
+                                Text(
+                                  _tbmNoController.text.trim().isNotEmpty
+                                      ? _tbmNoController.text.trim()
+                                      : 'TBM No',
+                                  style: GoogleFonts.outfit(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: const Color(0xFFB45309),
+                                  ),
+                                ),
+                                const SizedBox(width: 3),
+                                const Icon(Icons.info_outline_rounded, size: 11, color: Color(0xFFD97706)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      if (_isLoadingSites) ...[
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF4F46E5)),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Loading sites...',
+                          style: GoogleFonts.outfit(fontSize: 11, color: const Color(0xFF6366F1), fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  // Project Selector Card
+                  InkWell(
+                    onTap: _showProjectSelectionSheet,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      height: 44,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.business_rounded,
+                            size: 16,
+                            color: Color(0xFF4F46E5),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _projectController.text.trim().isNotEmpty
+                                  ? _projectController.text.trim()
+                                  : 'Select Project',
+                              style: GoogleFonts.outfit(
+                                color: _projectController.text.trim().isNotEmpty
+                                    ? const Color(0xFF0F172A)
+                                    : const Color(0xFF94A3B8),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (_projectController.text.trim().isNotEmpty)
+                            Container(
+                              margin: const EdgeInsets.only(right: 6),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEEF2FF),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: const Color(0xFFC7D2FE)),
+                              ),
+                              child: Text(
+                                'PROJECT',
+                                style: GoogleFonts.outfit(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFF4F46E5),
+                                ),
+                              ),
+                            ),
+                          const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                            color: Color(0xFF64748B),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  // Site Selector Card (Filtered by selected project)
+                  InkWell(
+                    onTap: _showSiteSelectionSheet,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      height: 44,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: _selectedProjectId != null ? const Color(0xFFF8FAFC) : const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _siteController.text.trim().isNotEmpty
+                              ? const Color(0xFF059669).withValues(alpha: 0.5)
+                              : const Color(0xFFE2E8F0),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.location_city_rounded,
+                            size: 16,
+                            color: _selectedProjectId != null ? const Color(0xFF059669) : const Color(0xFF94A3B8),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _siteController.text.trim().isNotEmpty
+                                  ? _siteController.text.trim()
+                                  : (_selectedProjectId == null
+                                      ? 'Select Project first to choose Site'
+                                      : (_isLoadingSites
+                                          ? 'Loading sites for project...'
+                                          : (_sitesForSelectedProject.isEmpty
+                                              ? 'No sites found (Tap to select/add)'
+                                              : 'Select Site (${_sitesForSelectedProject.length} available)'))),
+                              style: GoogleFonts.outfit(
+                                color: _siteController.text.trim().isNotEmpty
+                                    ? const Color(0xFF0F172A)
+                                    : const Color(0xFF94A3B8),
+                                fontSize: 13,
+                                fontWeight: _siteController.text.trim().isNotEmpty ? FontWeight.w700 : FontWeight.w500,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (_siteController.text.trim().isNotEmpty)
+                            Container(
+                              margin: const EdgeInsets.only(right: 6),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: const Color(0xFFA7F3D0)),
+                              ),
+                              child: Text(
+                                'SITE',
+                                style: GoogleFonts.outfit(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFF059669),
+                                ),
+                              ),
+                            ),
+                          const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                            color: Color(0xFF64748B),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+
+              // 2. Contractor / Subcontractor Single Field (Merged, not split)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Contractor / Subcontractor',
+                        style: GoogleFonts.outfit(
+                          color: const Color(0xFF64748B),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (_contractorController.text.trim().isNotEmpty || _selectedSubcontractors.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFFA7F3D0)),
+                          ),
+                          child: Text(
+                            '${(_contractorController.text.trim().isNotEmpty ? 1 : 0) + _selectedSubcontractors.length}',
+                            style: GoogleFonts.outfit(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF006837),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: _showContractorSubcontractorSelectionSheet,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      height: 44,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: (_contractorController.text.trim().isNotEmpty || _selectedSubcontractors.isNotEmpty)
+                              ? const Color(0xFF006837)
+                              : const Color(0xFFE2E8F0),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.apartment_rounded,
+                            size: 16,
+                            color: (_contractorController.text.trim().isNotEmpty || _selectedSubcontractors.isNotEmpty)
+                                ? const Color(0xFF006837)
+                                : const Color(0xFF64748B),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _contractorSubcontractorDisplayText,
+                              style: GoogleFonts.outfit(
+                                color: (_contractorController.text.trim().isNotEmpty || _selectedSubcontractors.isNotEmpty)
+                                    ? const Color(0xFF0F172A)
+                                    : const Color(0xFF94A3B8),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                            color: Color(0xFF64748B),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              // Selected Contractor & Subcontractors tags / chips
+              if (_contractorController.text.trim().isNotEmpty || _selectedSubcontractors.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if (_contractorController.text.trim().isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFBFDBFE)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.business_rounded, size: 12, color: Color(0xFF1D4ED8)),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Contractor: ${_contractorController.text.trim()}',
+                              style: GoogleFonts.outfit(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF1D4ED8),
+                              ),
+                            ),
+                            // Our own company is fixed, so no remove button for it
+                            if (_ownCompanyName.isEmpty) ...[
+                              const SizedBox(width: 4),
+                              InkWell(
+                                onTap: () {
+                                  setState(() {
+                                    _contractorController.clear();
+                                  });
+                                },
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  size: 14,
+                                  color: Color(0xFF1D4ED8),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ..._selectedSubcontractors.map((subcon) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFECFDF5),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFA7F3D0)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.engineering_outlined, size: 12, color: Color(0xFF006837)),
+                            const SizedBox(width: 4),
+                            Text(
+                              subcon,
+                              style: GoogleFonts.outfit(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF006837),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              onTap: () {
+                                setState(() {
+                                  _selectedSubcontractors.remove(subcon);
+                                  _subcontractorController.text = _selectedSubcontractors.join(', ');
+                                });
+                              },
+                              child: const Icon(
+                                Icons.close_rounded,
+                                size: 14,
+                                color: Color(0xFF006837),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 14),
+
+              // 3. Date & Time Row
               Row(
                 children: [
                   // Date Field
@@ -2289,7 +4154,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                               lastDate: DateTime(2035),
                             );
                             if (picked != null) {
-                              setState(() => _selectedDate = picked);
+                              setState(() {
+                                _selectedDate = picked;
+                              });
                             }
                           },
                           borderRadius: BorderRadius.circular(10),
@@ -2386,35 +4253,41 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
               ),
               const SizedBox(height: 14),
 
-              // Shift Section
-              Text(
-                'Shift',
-                style: GoogleFonts.outfit(
-                  color: const Color(0xFF64748B),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 6),
+              // 4. Location Field (with live GPS detection + Map picker)
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _buildShiftCard('Morning', '7 AM – 3 PM'),
-                  const SizedBox(width: 8),
-                  _buildShiftCard('Afternoon', '3 PM – 11 PM'),
-                  const SizedBox(width: 8),
-                  _buildShiftCard('Night', '11 PM – 7 AM'),
+                  Text(
+                    'Location',
+                    style: GoogleFonts.outfit(
+                      color: const Color(0xFF64748B),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  InkWell(
+                    onTap: _pickLocationOnMap,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.my_location_rounded,
+                          size: 13,
+                          color: _isLocatingGps ? const Color(0xFF94A3B8) : const Color(0xFF10B981),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _isLocatingGps ? 'Locating...' : 'Auto-detect GPS',
+                          style: GoogleFonts.outfit(
+                            color: _isLocatingGps ? const Color(0xFF94A3B8) : const Color(0xFF10B981),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
-              ),
-              const SizedBox(height: 14),
-
-              // Location Field
-              Text(
-                'Location',
-                style: GoogleFonts.outfit(
-                  color: const Color(0xFF64748B),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
               ),
               const SizedBox(height: 6),
               Container(
@@ -2432,57 +4305,54 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                         controller: _locationController,
                         style: GoogleFonts.outfit(
                           color: const Color(0xFF0F172A),
-                          fontSize: 13.5,
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           border: InputBorder.none,
                           isDense: true,
-                          contentPadding: EdgeInsets.symmetric(vertical: 12),
+                          hintText: 'Enter site address or tap GPS',
+                          hintStyle: GoogleFonts.outfit(
+                            color: const Color(0xFF94A3B8),
+                            fontSize: 12,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(vertical: 12),
                         ),
                       ),
                     ),
-                    InkWell(
-                      onTap: () async {
-                        final result = await LocationPickerMapModal.show(
-                          context,
-                          initialLat: _pickedLatitude,
-                          initialLng: _pickedLongitude,
-                          initialAddress: _locationController.text.trim(),
-                        );
-                        if (result != null && mounted) {
-                          setState(() {
-                            _locationController.text = result.address;
-                            _pickedLatitude = result.latitude;
-                            _pickedLongitude = result.longitude;
-                          });
-                          _loadBackendRadarWorkers();
-                        }
-                      },
-                      borderRadius: BorderRadius.circular(16),
-                      child: const Tooltip(
-                        message: 'Select on Map',
-                        child: Padding(
-                          padding: EdgeInsets.all(4.0),
-                          child: Icon(
-                            Icons.gps_fixed_rounded,
-                            size: 16,
-                            color: Color(0xFF4F46E5),
+                    if (_isLocatingGps)
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF10B981)),
+                      )
+                    else
+                      InkWell(
+                        onTap: _pickLocationOnMap,
+                        borderRadius: BorderRadius.circular(16),
+                        child: const Tooltip(
+                          message: 'Pick location on map',
+                          child: Padding(
+                            padding: EdgeInsets.all(4.0),
+                            child: Icon(
+                              Icons.my_location_rounded,
+                              size: 17,
+                              color: Color(0xFF10B981),
+                            ),
                           ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
 
-              // Chairperson Dropdown Selector
+              // 5. Conducted by Selector
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Chairperson',
+                    'Conducted by',
                     style: GoogleFonts.outfit(
                       color: const Color(0xFF64748B),
                       fontSize: 12,
@@ -2574,80 +4444,170 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                   ),
                 ),
               ),
-              const SizedBox(height: 14),
-
-              // Attendee Detection Radius
-              Text(
-                'Attendee Detection Radius',
-                style: GoogleFonts.outfit(
-                  color: const Color(0xFF64748B),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: ['25m', '50m', '100m', '150m', '200m'].map((rad) {
-                  final isSel = _selectedRadius == rad;
-                  return Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      child: InkWell(
-                        onTap: () {
-                          setState(() {
-                            _selectedRadius = rad;
-                            _syncSelectionWithRange();
-                          });
-                          _loadBackendRadarWorkers();
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          decoration: BoxDecoration(
-                            color: isSel ? const Color(0xFFFFFBEB) : Colors.white,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: isSel ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
-                              width: isSel ? 1.5 : 1,
-                            ),
-                          ),
-                          child: Center(
-                            child: Text(
-                              rad,
-                              style: GoogleFonts.outfit(
-                                color: isSel ? const Color(0xFFB45309) : const Color(0xFF0F172A),
-                                fontSize: 12.5,
-                                fontWeight: isSel ? FontWeight.w800 : FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
             ],
           ),
         ),
         const SizedBox(height: 20),
 
-        // MEETING TYPE Section Header
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 10),
-          child: Text(
-            'MEETING TYPE',
-            style: GoogleFonts.outfit(
-              color: const Color(0xFF64748B),
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.8,
+        // MEETING TYPE Card with Expand/Collapse Toggle
+        Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: _selectedMeetingTypeIndex != null
+                  ? const Color(0xFFF59E0B)
+                  : const Color(0xFFE2E8F0),
+              width: _selectedMeetingTypeIndex != null ? 1.5 : 1,
+            ),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x06000000),
+                blurRadius: 8,
+                offset: Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
+              onTap: () {
+                setState(() {
+                  _isMeetingTypesExpanded = !_isMeetingTypesExpanded;
+                });
+              },
+              borderRadius: BorderRadius.circular(16),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    // Icon Box
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: _selectedMeetingTypeIndex != null
+                            ? _meetingTypes[_selectedMeetingTypeIndex!].iconBg
+                            : const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Center(
+                        child: Icon(
+                          _selectedMeetingTypeIndex != null
+                              ? _meetingTypes[_selectedMeetingTypeIndex!].icon
+                              : Icons.groups_rounded,
+                          color: _selectedMeetingTypeIndex != null
+                              ? _meetingTypes[_selectedMeetingTypeIndex!].iconColor
+                              : const Color(0xFFD97706),
+                          size: 24,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+
+                    // Label & Selected Type / Placeholder
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'MEETING TYPE',
+                            style: GoogleFonts.outfit(
+                              color: const Color(0xFF64748B),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            _selectedMeetingTypeIndex != null
+                                ? _meetingTypes[_selectedMeetingTypeIndex!].title
+                                : 'Select Meeting Type',
+                            style: GoogleFonts.outfit(
+                              color: _selectedMeetingTypeIndex != null
+                                  ? const Color(0xFF0F172A)
+                                  : const Color(0xFF94A3B8),
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_selectedMeetingTypeIndex != null) ...[
+                            const SizedBox(height: 5),
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: _meetingTypes[_selectedMeetingTypeIndex!].durationBg,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    _meetingTypes[_selectedMeetingTypeIndex!].duration,
+                                    style: GoogleFonts.outfit(
+                                      color: _meetingTypes[_selectedMeetingTypeIndex!].durationColor,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    _meetingTypes[_selectedMeetingTypeIndex!].minAttendees,
+                                    style: GoogleFonts.outfit(
+                                      color: const Color(0xFF2563EB),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+
+                    // Arrow Icon
+                    Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: _isMeetingTypesExpanded
+                            ? const Color(0xFFFEF3C7)
+                            : const Color(0xFFF1F5F9),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Center(
+                        child: Icon(
+                          _isMeetingTypesExpanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 20,
+                          color: _isMeetingTypesExpanded
+                              ? const Color(0xFFD97706)
+                              : const Color(0xFF64748B),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
+        const SizedBox(height: 12),
 
         // Meeting Type Cards
-        ..._meetingTypes.asMap().entries.map((entry) {
+        if (_isMeetingTypesExpanded)
+          ..._meetingTypes.asMap().entries.map((entry) {
           final idx = entry.key;
           final item = entry.value;
           final isSelected = _selectedMeetingTypeIndex == idx;
@@ -2828,7 +4788,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                             setState(() {
                               _expandedMeetingTypeIndex = isExpanded ? null : idx;
                             });
-                            _onMeetingTypeChanged(idx);
+                            if (_selectedMeetingTypeIndex != idx) {
+                              _onMeetingTypeChanged(idx);
+                            }
                           },
                           borderRadius: BorderRadius.circular(8),
                           child: Container(
@@ -2887,6 +4849,62 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
             ),
           );
         }),
+        const SizedBox(height: 24),
+
+        // Small "Next" Button in the empty space below Meeting Type
+        Align(
+          alignment: Alignment.centerRight,
+          child: ElevatedButton(
+            onPressed: () async {
+              if (_selectedMeetingTypeIndex == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    backgroundColor: const Color(0xFFEF4444),
+                    content: Text(
+                      'Please select a Meeting Type before proceeding.',
+                      style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                );
+                return;
+              }
+              // Open the pre-meeting checklist as a side drawer; go on only after Continue
+              final proceed = await showPreMeetingChecklistDrawer(
+                context,
+                data: _preMeetingChecklist,
+              );
+              if (proceed != true || !mounted) return;
+              _syncChecklistToSetup();
+              setState(() {
+                _currentTabIndex = 1;
+                _syncSelectionWithRange();
+              });
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1E1B4B),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+              elevation: 2,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Next',
+                  style: GoogleFonts.outfit(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Icon(Icons.arrow_forward_rounded, size: 16),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -2961,61 +4979,62 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
           final isChecked = selectedTopics.contains(topic);
           return Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: isChecked ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isChecked ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
-                  width: isChecked ? 1.4 : 1,
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: isChecked ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isChecked ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
+                    width: isChecked ? 1.4 : 1,
+                  ),
                 ),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      onTap: () => _toggleTopic(meetingType, topic),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Row(
-                          children: [
-                            Icon(
-                              isChecked ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                              color: isChecked ? const Color(0xFFF59E0B) : const Color(0xFF94A3B8),
-                              size: 20,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                topic,
-                                style: GoogleFonts.outfit(
-                                  color: isChecked ? const Color(0xFF0F172A) : const Color(0xFF475569),
-                                  fontSize: 13,
-                                  fontWeight: isChecked ? FontWeight.w700 : FontWeight.w500,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => _toggleTopic(meetingType, topic),
+                        borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          child: Row(
+                            children: [
+                              Icon(
+                                isChecked ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                                color: isChecked ? const Color(0xFFF59E0B) : const Color(0xFF94A3B8),
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  topic,
+                                  style: GoogleFonts.outfit(
+                                    color: isChecked ? const Color(0xFF0F172A) : const Color(0xFF475569),
+                                    fontSize: 13,
+                                    fontWeight: isChecked ? FontWeight.w700 : FontWeight.w500,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  InkWell(
-                    onTap: () => _deleteTopic(meetingType, topic),
-                    borderRadius: BorderRadius.circular(6),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        Icons.delete_outline_rounded,
-                        color: Colors.red.shade400,
-                        size: 19,
+                    InkWell(
+                      onTap: () => _deleteTopic(meetingType, topic),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        child: Icon(
+                          Icons.delete_outline_rounded,
+                          color: Colors.red.shade400,
+                          size: 19,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
@@ -3095,48 +5114,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
         .toList();
   }
 
-  Widget _buildShiftCard(String shiftName, String timeRange) {
-    final isSelected = _selectedShift == shiftName;
 
-    return Expanded(
-      child: InkWell(
-        onTap: () => setState(() => _selectedShift = shiftName),
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-          decoration: BoxDecoration(
-            color: isSelected ? const Color(0xFFFFFBEB) : Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
-              width: isSelected ? 1.5 : 1,
-            ),
-          ),
-          child: Column(
-            children: [
-              Text(
-                shiftName,
-                style: GoogleFonts.outfit(
-                  color: isSelected ? const Color(0xFFB45309) : const Color(0xFF0F172A),
-                  fontSize: 13,
-                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                timeRange,
-                style: GoogleFonts.outfit(
-                  color: isSelected ? const Color(0xFFD97706) : const Color(0xFF94A3B8),
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   // ----------------------------------------------------
   // RADAR SCANNER CONTENT (STEP 2)
@@ -3363,6 +5341,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                   setState(() {
                     if (_selectedWorkerIds.length == inRangeWorkers.length) {
                       _selectedWorkerIds.clear();
+    _initMandatoryReminders();
                     } else {
                       _selectedWorkerIds.addAll(inRangeWorkers.map((w) => w.id));
                     }
@@ -4586,13 +6565,40 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     });
   }
 
+  /// Last known details of every invited worker, so a worker who drops off
+  /// the radar (e.g. not nearby, never opened the app) stays in the list.
+  final Map<String, RadarWorkerData> _invitedWorkerCache = {};
+
   List<RadarWorkerData> get _confirmedInviteWorkers {
     // Both radar selected candidates AND manually added/included candidates!
     final allKnownWorkers = [
       ..._manualWorkers,
       ..._radarWorkers.where((w) => !_manualWorkers.any((m) => m.id == w.id)),
     ];
-    return allKnownWorkers.where((w) => _selectedWorkerIds.contains(w.id)).toList();
+    final list = allKnownWorkers.where((w) => _selectedWorkerIds.contains(w.id)).toList();
+    for (final w in list) {
+      _invitedWorkerCache[w.id] = w;
+    }
+    final found = list.map((w) => w.id).toSet();
+    for (final id in _selectedWorkerIds) {
+      final cached = _invitedWorkerCache[id];
+      if (!found.contains(id) && cached != null) list.add(cached);
+    }
+    return list;
+  }
+
+  /// True when the worker acknowledged the invite in the worker app
+  /// (or signed). Workers who never acknowledged are Absent and are left
+  /// out of the PDF.
+  bool _hasAcknowledged(RadarWorkerData w) {
+    if (_workerSignaturesMap.containsKey(w.id)) return true;
+    final att = _attendeeDetailsMap[w.id];
+    if (att == null) return false;
+    final status = (att['status'] ?? att['attendance_status'] ?? '').toString().toUpperCase();
+    if (status == 'ACKNOWLEDGED' || status == 'CHECKED_IN') return true;
+    if ((att['checked_in_at'] ?? '').toString().isNotEmpty) return true;
+    if ((att['signature_data'] ?? '').toString().isNotEmpty) return true;
+    return false;
   }
 
   // ----------------------------------------------------
@@ -4999,7 +7005,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   Widget _buildBriefContent() {
-    final activeType = _meetingTypes[_selectedMeetingTypeIndex].title;
+    final activeType = _selectedMeetingTypeIndex != null
+        ? _meetingTypes[_selectedMeetingTypeIndex!].title
+        : 'Toolbox Meeting';
     final selectedTopics = _getSelectedTopicsForType(activeType).toList();
     final isBriefingReady = _generatedBriefing != null;
 
@@ -5465,6 +7473,10 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
 
   Widget _buildAttendanceContent() {
     final invitedWorkers = _confirmedInviteWorkers;
+    // Workers who did not acknowledge are Absent automatically
+    for (final w in invitedWorkers) {
+      if (!_hasAcknowledged(w)) _workerAttendanceMap[w.id] = 'A';
+    }
     final presentCount = invitedWorkers.where((w) => _workerAttendanceMap[w.id] == 'P').length;
     final absentCount = invitedWorkers.where((w) => _workerAttendanceMap[w.id] == 'A').length;
     final unmarkedCount = invitedWorkers.length - (presentCount + absentCount);
@@ -5605,8 +7617,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
               InkWell(
                 onTap: () {
                   setState(() {
-                    final allPresent = invitedWorkers.every((w) => _workerAttendanceMap[w.id] == 'P');
-                    for (final w in invitedWorkers) {
+                    final ackWorkers = invitedWorkers.where(_hasAcknowledged).toList();
+                    final allPresent = ackWorkers.every((w) => _workerAttendanceMap[w.id] == 'P');
+                    for (final w in ackWorkers) {
                       _workerAttendanceMap[w.id] = allPresent ? '' : 'P';
                     }
                   });
@@ -5618,7 +7631,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   child: Text(
-                    invitedWorkers.every((w) => _workerAttendanceMap[w.id] == 'P')
+                    invitedWorkers.where(_hasAcknowledged).every((w) => _workerAttendanceMap[w.id] == 'P')
                         ? 'Clear All'
                         : 'Mark All Present',
                     style: GoogleFonts.outfit(
@@ -5638,6 +7651,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
             final currentStatus = _workerAttendanceMap[w.id];
             final isPresent = currentStatus == 'P';
             final isAbsent = currentStatus == 'A';
+            final notAcknowledged = !_hasAcknowledged(w);
 
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
@@ -5705,6 +7719,17 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                               fontWeight: FontWeight.w500,
                             ),
                           ),
+                          if (notAcknowledged) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              'Not acknowledged · Absent',
+                              style: GoogleFonts.outfit(
+                                color: const Color(0xFFEF4444),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -6374,6 +8399,18 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                 ? null
                 : () {
                     if (_currentTabIndex == 0) {
+                      if (_selectedMeetingTypeIndex == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            backgroundColor: const Color(0xFFEF4444),
+                            content: Text(
+                              'Please select a Meeting Type before scanning for workers.',
+                              style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        );
+                        return;
+                      }
                       setState(() {
                         _currentTabIndex = 1;
                         _syncSelectionWithRange();
@@ -6460,12 +8497,18 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
   }
 
   Future<void> _handleCompleteMeeting() async {
+    // Supervisor signs digitally before the meeting is completed
+    final signature = await _askSupervisorSignature();
+    if (signature == null || !mounted) return;
+    _supervisorSignature = signature;
+
     setState(() => _isSaving = true);
     try {
       if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
         await ApiService.updateToolboxMeeting(_savedMeetingId!, {
           'status': 'COMPLETED',
           'discussed_topics': _discussedTopics.toList(),
+          'safety_health_provisions': _provisionsJson(),
         });
       }
     } catch (e) {
@@ -6480,12 +8523,145 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
     }
   }
 
+  /// Opens the full map; the user moves the pin to the meeting place.
+  Future<void> _pickLocationOnMap() async {
+    final loc = RealtimeLocationService.instance.currentLocation;
+    final result = await LocationPickerMapModal.show(
+      context,
+      initialLat: _pickedLatitude ?? loc?.latitude,
+      initialLng: _pickedLongitude ?? loc?.longitude,
+      initialAddress: _locationController.text.trim(),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _pickedLatitude = result.latitude;
+      _pickedLongitude = result.longitude;
+      if (result.address.trim().isNotEmpty) _locationController.text = result.address.trim();
+    });
+    _loadBackendRadarWorkers();
+    if (_savedMeetingId != null && _savedMeetingId!.isNotEmpty) {
+      ApiService.updateToolboxMeeting(_savedMeetingId!, {
+        'location_name': _locationController.text.trim(),
+        'latitude': result.latitude,
+        'longitude': result.longitude,
+      }).catchError((e) {
+        debugPrint('[ToolboxMeetingView] Location save failed: $e');
+        return <String, dynamic>{};
+      });
+    }
+  }
+
+  /// Bottom sheet where the supervisor signs the Supervisor's Declaration.
+  /// Returns the signature as a PNG data URL, or null when cancelled.
+  Future<String?> _askSupervisorSignature() {
+    final controller = SignaturePadController();
+    final name = _chairpersonController.text.trim().isNotEmpty
+        ? _chairpersonController.text.trim()
+        : (_loadedMeetingData?['chairperson_name']?.toString().trim() ?? '');
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      enableDrag: false, // otherwise vertical strokes drag the sheet
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        var saving = false;
+        return StatefulBuilder(
+          builder: (ctx, setSheet) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Supervisor's Declaration",
+                    style: GoogleFonts.outfit(fontSize: 18, fontWeight: FontWeight.w800, color: const Color(0xFF1E1B4B)),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'I declare that we have completed our works for today. I confirm that other than those listed '
+                    'in the injury/ill-health above, there was no incident/accident involving any persons or equipment.',
+                    style: GoogleFonts.outfit(fontSize: 12.5, color: const Color(0xFF4B5563), height: 1.35),
+                  ),
+                  if (name.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Supervisor: $name',
+                      style: GoogleFonts.outfit(fontSize: 13, fontWeight: FontWeight.w700, color: const Color(0xFF111827)),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(color: const Color(0xFFD1D5DB)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: SignaturePad(controller: controller, height: 180),
+                  ),
+                  const SizedBox(height: 4),
+                  Text('Sign inside the box', style: GoogleFonts.outfit(fontSize: 11.5, color: const Color(0xFF9CA3AF))),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      TextButton(
+                        onPressed: saving ? null : controller.clear,
+                        child: Text('Clear', style: GoogleFonts.outfit(fontWeight: FontWeight.w700)),
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: saving ? null : () => Navigator.of(ctx).pop(),
+                        child: Text('Cancel', style: GoogleFonts.outfit(fontWeight: FontWeight.w700, color: const Color(0xFF6B7280))),
+                      ),
+                      const SizedBox(width: 6),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFF97316),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                if (controller.isEmpty) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Please sign before completing the meeting.')),
+                                  );
+                                  return;
+                                }
+                                setSheet(() => saving = true);
+                                final png = await controller.toPngDataUrl();
+                                if (!ctx.mounted) return;
+                                if (png == null) {
+                                  setSheet(() => saving = false);
+                                  return;
+                                }
+                                Navigator.of(ctx).pop(png);
+                              },
+                        child: Text('Sign & Complete', style: GoogleFonts.outfit(fontWeight: FontWeight.w800)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildMeetingCompleteContent() {
     final invitedWorkers = _confirmedInviteWorkers;
     final presentWorkers = invitedWorkers.where((w) => !_isWorkerAbsent(w)).toList();
     final absentWorkers = invitedWorkers.where((w) => _isWorkerAbsent(w)).toList();
     final signedCount = presentWorkers.where((w) => _isWorkerSigned(w)).length;
-    final activeTypeName = _meetingTypes[_selectedMeetingTypeIndex].title;
+    final activeTypeName = _selectedMeetingTypeIndex != null
+        ? _meetingTypes[_selectedMeetingTypeIndex!].title
+        : 'Toolbox Meeting';
     final selectedTopics = _getSelectedTopicsForType(activeTypeName);
     final topicList = _topicsController.text.trim().isNotEmpty
         ? _topicsController.text.split(RegExp(r'\r?\n')).map((t) => t.trim()).where((t) => t.isNotEmpty).toList()
@@ -6671,7 +8847,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                           ),
                         ),
                         onPressed: () {
-                          final meetingCode = _savedMeetingId != null
+                          final meetingCode = _tbmNoController.text.trim().isNotEmpty
+                              ? _tbmNoController.text.trim()
+                              : _savedMeetingId != null
                               ? 'TBM-${_savedMeetingId!.replaceAll(RegExp(r'[^0-9]'), '').padRight(11, '0').substring(0, 11)}'
                               : 'TBM-${DateTime.now().year}${DateTime.now().month.toString().padLeft(2, '0')}${DateTime.now().day.toString().padLeft(2, '0')}001';
 
@@ -6685,6 +8863,7 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                                 ? '${signTime.hour.toString().padLeft(2, '0')}:${signTime.minute.toString().padLeft(2, '0')}'
                                 : _formatTime(_selectedTime);
 
+                            final timeIn = ToolboxMeetingPdfService.timeOf(att?['checked_in_at']);
                             return {
                               'id': w.id,
                               'name': w.name,
@@ -6692,10 +8871,49 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                               'company': w.company,
                               'signature_data': sig,
                               'signed_time': signTimeStr,
+                              if (timeIn.isNotEmpty) 'time_in': timeIn,
+                              // End of Day Health & Fitness Declaration (filled by the worker app)
+                              'time_out': ToolboxMeetingPdfService.timeOf(att?['checked_out_at']),
+                              'injury': ToolboxMeetingPdfService.injuryText(
+                                att?['injury_reported'],
+                                att?['injury_details'],
+                              ),
+                              'checkout_signature': att?['checkout_signature']?.toString() ?? '',
                             };
                           }).toList();
 
                           final loc = RealtimeLocationService.instance.currentLocation;
+
+                          // Toolbox Meeting Form fields for the PDF.
+                          // Mandatory checks: checklist drawer answer, else the matching Setup reminder.
+                          String reminderStatus(int i) {
+                            final drawerAnswer = _preMeetingChecklist
+                                .answers[PreMeetingChecklistData.mandatoryReminders[i]];
+                            if (drawerAnswer != null && drawerAnswer.isNotEmpty) return drawerAnswer;
+                            final key = i == 0 ? 'medical' : 'physical';
+                            for (final r in _mandatoryReminders) {
+                              if (r.title.toLowerCase().contains(key) && r.status.isNotEmpty) return r.status;
+                            }
+                            return '';
+                          }
+
+                          // Provisions: Setup field, else the checklist drawer value.
+                          final provisionControllers = [
+                            _drinkingWaterController,
+                            _restAreaController,
+                            _firstAidBoxController,
+                            _nearestAedController,
+                            _assemblyPointController,
+                          ];
+                          final provisionValues = [
+                            for (var i = 0; i < provisionControllers.length; i++)
+                              provisionControllers[i].text.trim().isNotEmpty
+                                  ? provisionControllers[i].text.trim()
+                                  : (_preMeetingChecklist
+                                          .provisionValues[PreMeetingChecklistData.provisions[i]] ??
+                                      '')
+                                      .trim(),
+                          ];
 
                           Navigator.of(context).push(
                             MaterialPageRoute(
@@ -6730,7 +8948,9 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                                         : null) ??
                                     loc?.longitude,
                                 presentWorkers: presentWorkerMaps,
+                                // Workers who never acknowledged are not printed
                                 absentWorkers: absentWorkers
+                                    .where(_hasAcknowledged)
                                     .map((w) => <String, dynamic>{
                                           'id': w.id,
                                           'name': w.name,
@@ -6739,6 +8959,32 @@ class _ToolboxMeetingViewState extends State<ToolboxMeetingView>
                                         })
                                     .toList(),
                                 topics: topicList,
+                                // AI discussion notes for each topic (PDF "Discussion Notes")
+                                topicNotes: {
+                                  for (final t in topicList)
+                                    t: (_topicAiTalkingPoints[t]?.isNotEmpty ?? false)
+                                        ? _topicAiTalkingPoints[t]!
+                                        : _getAiTalkingPointsForTopic(t),
+                                },
+                                tbmNo: _tbmNoController.text.trim(),
+                                projectName: _projectController.text.trim().isNotEmpty && _siteController.text.trim().isNotEmpty
+                                    ? '${_projectController.text.trim()} · ${_siteController.text.trim()}'
+                                    : _projectController.text.trim(),
+                                contractorName: _contractorController.text.trim().isNotEmpty
+                                    ? _contractorController.text.trim()
+                                    : _ownCompanyName,
+                                // Selected subcontractors (multi-select), else the typed value
+                                subContractorName: _selectedSubcontractors.isNotEmpty
+                                    ? _selectedSubcontractors.join(', ')
+                                    : (_subcontractorController.text.trim().isNotEmpty
+                                        ? _subcontractorController.text.trim()
+                                        : (_loadedMeetingData?['sub_contractor'] ?? '').toString().trim()),
+                                mandatoryChecks: [
+                                  for (var i = 0; i < PreMeetingChecklistData.mandatoryReminders.length; i++)
+                                    reminderStatus(i),
+                                ],
+                                provisionValues: provisionValues,
+                                supervisorSignature: _supervisorSignature,
                               ),
                             ),
                           );

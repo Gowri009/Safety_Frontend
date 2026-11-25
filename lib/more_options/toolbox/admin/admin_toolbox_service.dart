@@ -23,6 +23,13 @@ class AdminAttendee {
   /// 'data:image/png;base64,...' when the worker signed.
   final String? signatureData;
 
+  // End of Day Health & Fitness Declaration
+  final DateTime? checkedOutAt;
+  /// true = injury / ill-health reported, false = none, null = not declared
+  final bool? injuryReported;
+  final String injuryDetails;
+  final String? checkoutSignature;
+
   const AdminAttendee({
     required this.id,
     required this.userId,
@@ -34,6 +41,10 @@ class AdminAttendee {
     required this.acknowledgedAt,
     required this.distanceMeters,
     required this.signatureData,
+    this.checkedOutAt,
+    this.injuryReported,
+    this.injuryDetails = '',
+    this.checkoutSignature,
   });
 
   factory AdminAttendee.fromJson(Map<String, dynamic> json) {
@@ -51,6 +62,12 @@ class AdminAttendee {
       acknowledgedAt: date(json['acknowledged_at']),
       distanceMeters: dist == null ? null : double.tryParse(dist.toString()),
       signatureData: (sig != null && sig.startsWith('data:image')) ? sig : null,
+      checkedOutAt: date(json['checked_out_at']),
+      injuryReported: json['injury_reported'] is bool ? json['injury_reported'] as bool : null,
+      injuryDetails: (json['injury_details'] ?? '').toString(),
+      checkoutSignature: (json['checkout_signature']?.toString().startsWith('data:image') ?? false)
+          ? json['checkout_signature'].toString()
+          : null,
     );
   }
 
@@ -72,6 +89,10 @@ class AdminMeeting {
   final String chairpersonName;
   final int radiusMeters;
   final String status;
+  /// TBM number given by the server (TBM-1, TBM-2, ...); '' for older meetings
+  final String tbmNo;
+  final String contractor;
+  final String subContractor;
   final bool hasMeetingPoint;
   final int totalAttendees;
   final int checkedInCount;
@@ -83,6 +104,10 @@ class AdminMeeting {
   final int presentCount;
   final int absentCount;
   final List<String> discussedTopics;
+  final String projectName;
+  /// Saved pre-meeting checklist: the 5 provisions, 'mandatory_checks'
+  /// ({'medical': 'Y', 'physical': 'NA'}) and 'supervisor_signature'.
+  final Map<String, dynamic> safetyHealthProvisions;
 
   const AdminMeeting({
     required this.id,
@@ -106,6 +131,11 @@ class AdminMeeting {
     this.presentCount = 0,
     this.absentCount = 0,
     this.discussedTopics = const [],
+    this.tbmNo = '',
+    this.contractor = '',
+    this.subContractor = '',
+    this.projectName = '',
+    this.safetyHealthProvisions = const {},
   });
 
   static int _int(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}') ?? 0;
@@ -119,6 +149,17 @@ class AdminMeeting {
     return '${parsed.year.toString().padLeft(4, '0')}-'
         '${parsed.month.toString().padLeft(2, '0')}-'
         '${parsed.day.toString().padLeft(2, '0')}';
+  }
+
+  static Map<String, dynamic> _map(dynamic v) {
+    if (v is Map) return Map<String, dynamic>.from(v);
+    if (v is String && v.trim().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(v);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    return const {};
   }
 
   factory AdminMeeting.fromJson(Map<String, dynamic> json) {
@@ -142,6 +183,11 @@ class AdminMeeting {
       chairpersonName: (json['chairperson_name'] ?? '').toString(),
       radiusMeters: _int(json['radius_meters']) == 0 ? 100 : _int(json['radius_meters']),
       status: (json['status'] ?? '').toString().toUpperCase(),
+      tbmNo: (json['tbm_no'] ?? '').toString().trim(),
+      contractor: (json['contractor'] ?? '').toString().trim(),
+      subContractor: (json['sub_contractor'] ?? json['subcontractor'] ?? '').toString().trim(),
+      projectName: (json['project_name'] ?? '').toString().trim(),
+      safetyHealthProvisions: _map(json['safety_health_provisions']),
       hasMeetingPoint: json['latitude'] != null && json['longitude'] != null,
       totalAttendees: hasDetail ? attendees.length : _int(json['total_attendees']),
       checkedInCount: hasDetail
@@ -230,6 +276,19 @@ class AdminToolboxService {
   }
 
   /// Permanently deletes a meeting and its invite list. Returns true on success.
+  /// The TBM number the next new meeting will get, e.g. "TBM-4" (null if unavailable).
+  /// The final number is given by the server when the meeting is saved.
+  static Future<String?> fetchNextTbmNo() async {
+    try {
+      final decoded = await _get(Uri.parse('${ApiService.baseUrl}/toolbox-meetings/next-tbm-no'));
+      final data = decoded['data'];
+      final value = data is Map ? data['tbm_no']?.toString().trim() : null;
+      return (value != null && value.isNotEmpty) ? value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<bool> deleteMeeting(String id) async {
     try {
       final res = await http

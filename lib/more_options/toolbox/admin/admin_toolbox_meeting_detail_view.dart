@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../worker/worker_toolbox_service.dart' show WorkerDateFormat, WorkerToolboxException;
 import 'admin_toolbox_service.dart';
 import '../toolbox_meeting_record_view.dart';
+import '../toolbox_meeting_pdf_service.dart';
 
 /// One saved meeting with its invite list and each worker's live status.
 /// Refreshes every 20 seconds while open, so check-ins and signatures appear.
@@ -92,35 +93,35 @@ class _AdminToolboxMeetingDetailViewState extends State<AdminToolboxMeetingDetai
     final m = _meeting;
     if (m == null) return;
 
-    final presentWorkers = m.attendees
-        .where((a) => a.isSigned || a.isCheckedIn || a.status == 'PRESENT' || a.status == 'ACKNOWLEDGED')
-        .map((a) {
-          final signTime = a.acknowledgedAt ?? a.checkedInAt;
-          final signTimeStr = signTime != null
-              ? '${signTime.hour.toString().padLeft(2, '0')}:${signTime.minute.toString().padLeft(2, '0')}'
-              : '07:00';
-          return {
-            'id': a.id,
-            'name': a.workerName,
-            'role': a.tradeOrRole.isNotEmpty ? a.tradeOrRole : 'General Worker',
-            'company': a.subcontractorName.isNotEmpty ? a.subcontractorName : 'Internal',
-            'signature_data': a.signatureData ?? '',
-            'signed_time': signTimeStr,
-          };
-        })
-        .toList();
+    // Only workers who acknowledged are printed; those who never acknowledged are left out.
+    bool acknowledged(AdminAttendee a) =>
+        a.isCheckedIn || a.checkedInAt != null || a.acknowledgedAt != null || a.signatureData != null;
 
-    // Everyone invited who was not present (marked absent or never checked in)
-    final presentIds = presentWorkers.map((w) => w['id']).toSet();
-    final absentWorkers = m.attendees
-        .where((a) => !presentIds.contains(a.id))
-        .map((a) => <String, dynamic>{
-              'id': a.id,
-              'name': a.workerName,
-              'role': a.tradeOrRole.isNotEmpty ? a.tradeOrRole : 'General Worker',
-              'company': a.subcontractorName.isNotEmpty ? a.subcontractorName : 'Internal',
-            })
-        .toList();
+    Map<String, dynamic> workerMap(AdminAttendee a) {
+      final signTime = a.acknowledgedAt ?? a.checkedInAt;
+      return {
+        'id': a.id,
+        'name': a.workerName,
+        'role': a.tradeOrRole.isNotEmpty ? a.tradeOrRole : 'General Worker',
+        'company': a.subcontractorName.isNotEmpty ? a.subcontractorName : 'Internal',
+        'signature_data': a.signatureData ?? '',
+        'signed_time': ToolboxMeetingPdfService.timeOf(signTime),
+        'time_in': ToolboxMeetingPdfService.timeOf(a.checkedInAt ?? signTime),
+        // End of Day Health & Fitness Declaration
+        'time_out': ToolboxMeetingPdfService.timeOf(a.checkedOutAt),
+        'injury': ToolboxMeetingPdfService.injuryText(a.injuryReported, a.injuryDetails),
+        'checkout_signature': a.checkoutSignature ?? '',
+      };
+    }
+
+    final ackAttendees = m.attendees.where(acknowledged).toList();
+    final presentWorkers = ackAttendees.where((a) => a.status != 'ABSENT').map(workerMap).toList();
+    final absentWorkers = ackAttendees.where((a) => a.status == 'ABSENT').map(workerMap).toList();
+
+    // Saved pre-meeting checklist (drawer) values
+    final shp = m.safetyHealthProvisions;
+    final checks = shp['mandatory_checks'] is Map ? Map<String, dynamic>.from(shp['mandatory_checks']) : const {};
+    String text(String key) => (shp[key] ?? '').toString().trim();
 
     final parts = m.meetingTime.split(':');
     final h = parts.isNotEmpty ? int.tryParse(parts[0]) ?? 7 : 7;
@@ -130,7 +131,9 @@ class _AdminToolboxMeetingDetailViewState extends State<AdminToolboxMeetingDetai
       MaterialPageRoute(
         builder: (_) => ToolboxMeetingRecordView(
           meetingId: m.id,
-          meetingCode: 'TBM-${m.id.replaceAll(RegExp(r'[^0-9]'), '').padRight(11, '0').substring(0, 11)}',
+          meetingCode: m.tbmNo.isNotEmpty
+              ? m.tbmNo
+              : 'TBM-${m.id.replaceAll(RegExp(r'[^0-9]'), '').padRight(11, '0').substring(0, 11)}',
           meetingType: m.title.isNotEmpty ? m.title : 'General Toolbox Meeting',
           meetingDate: DateTime.tryParse(m.meetingDate) ?? DateTime.now(),
           meetingTime: TimeOfDay(hour: h, minute: min),
@@ -145,6 +148,22 @@ class _AdminToolboxMeetingDetailViewState extends State<AdminToolboxMeetingDetai
           topics: m.topics.isNotEmpty
               ? m.topics
               : ['Daily Safety Briefing', 'PPE Compliance', 'Hazard Awareness'],
+          tbmNo: m.tbmNo,
+          projectName: m.projectName,
+          contractorName: m.contractor,
+          subContractorName: m.subContractor,
+          mandatoryChecks: [
+            (checks['medical'] ?? '').toString(),
+            (checks['physical'] ?? '').toString(),
+          ],
+          provisionValues: [
+            text('drinking_water_location'),
+            text('rest_area_location'),
+            text('first_aid_box'),
+            text('nearest_aed'),
+            text('emergency_assembly_point'),
+          ],
+          supervisorSignature: text('supervisor_signature'),
         ),
       ),
     );
@@ -253,11 +272,16 @@ class _AdminToolboxMeetingDetailViewState extends State<AdminToolboxMeetingDetai
           Text(m.title,
               style: GoogleFonts.outfit(fontSize: 18, fontWeight: FontWeight.w800, color: const Color(0xFF0F172A))),
           const SizedBox(height: 4),
+          if (m.meetingType.isNotEmpty && m.meetingType != m.title)
+            row(Icons.campaign_outlined, 'Meeting Type: ${m.meetingType}'),
           row(Icons.calendar_today_rounded,
               '${WorkerDateFormat.date(m.meetingDate)} · ${WorkerDateFormat.time(m.meetingTime)}'
               '${m.shift.isNotEmpty ? ' · ${m.shift}' : ''}'),
           row(Icons.place_outlined, m.locationName.isNotEmpty ? m.locationName : 'Location not set'),
-          if (m.chairpersonName.isNotEmpty) row(Icons.person_outline_rounded, m.chairpersonName),
+          row(Icons.business_rounded, 'Contractor: ${m.contractor.isNotEmpty ? m.contractor : (m.subContractor.isNotEmpty ? m.subContractor : "Not set")}'),
+          if (m.subContractor.isNotEmpty && m.subContractor != m.contractor)
+            row(Icons.engineering_outlined, 'Subcontractor: ${m.subContractor}'),
+          if (m.chairpersonName.isNotEmpty) row(Icons.person_outline_rounded, 'Conducted by: ${m.chairpersonName}'),
           row(
             Icons.my_location_rounded,
             m.hasMeetingPoint

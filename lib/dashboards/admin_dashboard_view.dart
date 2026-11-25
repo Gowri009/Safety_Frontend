@@ -4,6 +4,7 @@ import 'models/dashboard_stats_model.dart';
 import '../services/api_service.dart';
 import '../services/app_toast.dart';
 import 'widgets/company_admin_header.dart';
+import '../more_options/toolbox/admin/toolbox_meeting_picker_view.dart';
 
 class AdminDashboardView extends StatefulWidget {
   final Map<String, dynamic>? user;
@@ -11,6 +12,7 @@ class AdminDashboardView extends StatefulWidget {
   final VoidCallback? onMenuPressed;
   final ValueChanged<int>? onNavigateTab;
   final VoidCallback? onNavigateToSites;
+  final VoidCallback? onNavigateToToolbox;
 
   const AdminDashboardView({
     super.key,
@@ -19,6 +21,7 @@ class AdminDashboardView extends StatefulWidget {
     this.onMenuPressed,
     this.onNavigateTab,
     this.onNavigateToSites,
+    this.onNavigateToToolbox,
   });
 
   @override
@@ -207,6 +210,25 @@ class _AdminDashboardViewState extends State<AdminDashboardView> {
               iconColor: const Color(0xFF7C3AED), // Purple
               onTap: () {
                 AppToast.info(context, 'Safety Analytics module');
+              },
+            ),
+            _buildAdminActionCard(
+              label: 'Toolbox Meeting',
+              icon: Icons.groups_outlined,
+              iconColor: const Color(0xFF006837), // Safety Green
+              onTap: () {
+                if (widget.onNavigateToToolbox != null) {
+                  widget.onNavigateToToolbox!();
+                } else {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ToolboxMeetingPickerView(
+                        user: widget.user,
+                        onBack: () => Navigator.of(context).pop(),
+                      ),
+                    ),
+                  );
+                }
               },
             ),
           ],

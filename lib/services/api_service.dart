@@ -17,8 +17,10 @@ class ApiService {
   /// .env this becomes just that one server (see initFromEnv), so the app never
   /// silently switches to another backend running different code.
   static List<String> candidateBaseUrls = [
+    'http://10.28.107.134:5000/api/v1',
+    'http://127.0.0.1:5000/api/v1',
+    'http://localhost:5000/api/v1',
     'https://isafety-backend.onrender.com/api/v1',
-    'http://192.168.4.53:5000/api/v1',
     'http://10.28.107.88:5000/api/v1',
     'http://10.28.107.38:5000/api/v1',
     'http://10.28.107.189:5000/api/v1',
@@ -31,11 +33,7 @@ class ApiService {
     'https://backend-rk17.onrender.com/api/v1',
   ];
 
-<<<<<<< HEAD
   static String baseUrl = 'https://isafety-backend.onrender.com/api/v1';
-=======
-  static String baseUrl = 'http://192.168.4.53:5000/api/v1';
->>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
 
   static void initFromEnv() {
     try {
@@ -100,11 +98,6 @@ class ApiService {
   static const String defaultToken =
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJlY2EyZGMwMi01Y2Q0LTRkOWMtYmU1ZC00OTdjZDM0Y2QzYzkiLCJ1c2VybmFtZSI6IkRlZXBhTGFrc2htaSIsImVtYWlsIjoiYXJhdmludGhhc2hva2t1bWFyMDZAZ21haWwuY29tIiwicm9sZUlkIjoiYzhlZWMxZTAtYzJmZi00OGIzLTg0OWItZjRhODk5M2FjNTkzIiwicm9sZU5hbWUiOiJTdXBlcmFkbWluIiwiaWF0IjoxNzkzMTgwMDk5LCJleHAiOjE4MjQ3MTYwOTl9.EvkHaypQWWKsQiCkhIqyT6_7DoJIb7rXMPSpzkujdWk';
 
-<<<<<<< HEAD
-=======
-  static bool _tokenInvalid = false;
-
->>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // Active session token from signin
   static String? currentToken;
 
@@ -167,14 +160,10 @@ class ApiService {
     final payload = body is String ? body : jsonEncode(body);
     try {
       var response = await http.post(uri, headers: getHeaders(token), body: payload).timeout(timeout);
-<<<<<<< HEAD
-=======
       if (response.statusCode == 401) {
-        _tokenInvalid = true;
         currentToken = defaultToken;
         response = await http.post(uri, headers: getHeaders(defaultToken), body: payload).timeout(timeout);
       }
->>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
       if (response.statusCode == 404 || response.body.contains('Cannot POST') || response.body.trim().startsWith('<')) {
         for (final candidate in candidateBaseUrls) {
           if (!uri.toString().startsWith(candidate)) {
@@ -3300,11 +3289,7 @@ class ApiService {
     }
   }
 
-<<<<<<< HEAD
   // ==========================================
-=======
-
->>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // NEAR MISS REPORTING API (Live PostgreSQL)
   // ==========================================
 
@@ -3655,10 +3640,7 @@ class ApiService {
     return [];
   }
 
-<<<<<<< HEAD
   // ==========================================
-=======
->>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
   // TOOLBOX MEETINGS (TBM)
   // ==========================================
 
@@ -3787,6 +3769,8 @@ class ApiService {
       final response = await _post(
         Uri.parse('$baseUrl/toolbox-meetings/generate-briefing'),
         token: token,
+        // Gemini usually needs more than the default 5 seconds
+        timeout: const Duration(seconds: 30),
         body: jsonEncode({
           'meeting_type': meetingType,
           'topics': topics,
@@ -3834,6 +3818,72 @@ class ApiService {
         'success': false,
         'error': e.toString(),
       };
+    }
+  }
+
+  /// GET /api/v1/toolbox-meetings/reminders/templates
+  static Future<List<Map<String, dynamic>>> fetchReminderTemplates({String? token}) async {
+    try {
+      final response = await _get(Uri.parse('$baseUrl/toolbox-meetings/reminders/templates'), token: token);
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded['success'] == true && decoded['data'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['data']);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchReminderTemplates error: $e');
+    }
+    return [];
+  }
+
+  /// POST /api/v1/toolbox-meetings/reminders/templates
+  static Future<Map<String, dynamic>> createReminderTemplate(String title, {String? token}) async {
+    try {
+      final response = await _post(
+        Uri.parse('$baseUrl/toolbox-meetings/reminders/templates'),
+        token: token,
+        body: jsonEncode({'title': title}),
+      );
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        return {'success': true, 'data': decoded['data']};
+      }
+      return {'success': false, 'error': decoded['error'] ?? 'Failed to create template'};
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  /// PUT /api/v1/toolbox-meetings/reminders/templates/:id
+  static Future<Map<String, dynamic>> updateReminderTemplate(String id, String title, {String? token}) async {
+    try {
+      final response = await _put(
+        Uri.parse('$baseUrl/toolbox-meetings/reminders/templates/$id'),
+        token: token,
+        body: jsonEncode({'title': title}),
+      );
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200) {
+        return {'success': true, 'data': decoded['data']};
+      }
+      return {'success': false, 'error': decoded['error'] ?? 'Failed to update template'};
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  /// DELETE /api/v1/toolbox-meetings/reminders/templates/:id
+  static Future<bool> deleteReminderTemplate(String id, {String? token}) async {
+    try {
+      final response = await _delete(
+        Uri.parse('$baseUrl/toolbox-meetings/reminders/templates/$id'),
+        token: token,
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('[ApiService] deleteReminderTemplate error: $e');
+      return false;
     }
   }
 
@@ -3932,8 +3982,5 @@ class ApiService {
       };
     }
   }
-<<<<<<< HEAD
-=======
 
->>>>>>> ee7abb2d77eba307e95b60f26f4a843bc3ce01da
 }

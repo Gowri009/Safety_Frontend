@@ -177,22 +177,26 @@ class RealtimeLocationService {
   /// IP Fallback when GPS hardware is off or satellite unavailable indoors
   Future<RealtimeLocationData?> fetchIpFallback() async {
     try {
-      final res = await http.get(Uri.parse('http://ip-api.com/json')).timeout(const Duration(seconds: 4));
+      final res = await http
+          .get(Uri.parse('https://api.bigdatacloud.net/data/reverse-geocode-client'))
+          .timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        if (data['status'] == 'success') {
-          final lat = (data['lat'] as num).toDouble();
-          final lon = (data['lon'] as num).toDouble();
-          final city = (data['city'] ?? '').toString().trim();
-          final region = (data['regionName'] ?? '').toString().trim();
-          final country = (data['country'] ?? '').toString().trim();
+        final lat = (data['latitude'] as num?)?.toDouble();
+        final lon = (data['longitude'] as num?)?.toDouble();
+        if (lat != null && lon != null) {
+          final city = (data['city'] ?? data['locality'] ?? '').toString().trim();
+          final region = (data['principalSubdivision'] ?? '').toString().trim();
+          final country = (data['countryName'] ?? '').toString().trim();
 
           final parts = <String>[];
           if (city.isNotEmpty) parts.add(city);
           if (region.isNotEmpty && region != city) parts.add(region);
           if (country.isNotEmpty && parts.isEmpty) parts.add(country);
 
-          final address = parts.join(', ');
+          final address = parts.isNotEmpty
+              ? parts.join(', ')
+              : 'Approx Network Location';
 
           return RealtimeLocationData(
             latitude: lat,
@@ -226,15 +230,17 @@ class RealtimeLocationService {
       if (!serviceEnabled) {
         if (openSettingsIfDisabled) {
           await Geolocator.openLocationSettings();
+          serviceEnabled = await Geolocator.isLocationServiceEnabled();
         }
-        // Fetch IP fallback immediately so user still sees their real location
-        final ipData = await fetchIpFallback();
-        if (ipData != null && currentLocation == null) {
-          currentLocationNotifier.value = ipData;
+        if (!serviceEnabled) {
+          final ipData = await fetchIpFallback();
+          if (ipData != null && currentLocation == null) {
+            currentLocationNotifier.value = ipData;
+          }
+          isFetchingNotifier.value = false;
+          errorNotifier.value = 'GPS service disabled on device';
+          return currentLocation;
         }
-        isFetchingNotifier.value = false;
-        errorNotifier.value = 'GPS service disabled on device';
-        return currentLocation;
       }
 
       LocationPermission permission = await Geolocator.checkPermission();
@@ -262,8 +268,9 @@ class RealtimeLocationService {
       }
 
       // Step 1: Instant Last Known Position (0-10ms)
+      Position? lastPos;
       try {
-        final lastPos = await Geolocator.getLastKnownPosition();
+        lastPos = await Geolocator.getLastKnownPosition();
         if (lastPos != null && (currentLocation == null || forceRefresh)) {
           final geo = await reverseGeocode(lastPos.latitude, lastPos.longitude);
           currentLocationNotifier.value = RealtimeLocationData(
@@ -282,73 +289,76 @@ class RealtimeLocationService {
         }
       } catch (_) {}
 
-      // Step 2: High-accuracy Live GPS Satellite Lock
-      LocationSettings locationSettings;
-      if (defaultTargetPlatform == TargetPlatform.android) {
-        locationSettings = AndroidSettings(
-          accuracy: LocationAccuracy.best,
-          distanceFilter: 0,
-          forceLocationManager: false,
-          intervalDuration: const Duration(seconds: 1),
-          timeLimit: const Duration(seconds: 20),
-        );
-      } else if (defaultTargetPlatform == TargetPlatform.iOS ||
-          defaultTargetPlatform == TargetPlatform.macOS) {
-        locationSettings = AppleSettings(
-          accuracy: LocationAccuracy.best,
-          activityType: ActivityType.other,
-          pauseLocationUpdatesAutomatically: false,
-          timeLimit: const Duration(seconds: 20),
-        );
-      } else {
-        locationSettings = const LocationSettings(
-          accuracy: LocationAccuracy.best,
-          timeLimit: Duration(seconds: 20),
-        );
-      }
-
-      Position livePos;
+      // Step 2: High-accuracy Live GPS Satellite Lock (fast 6s timeout)
+      Position? livePos;
       try {
         livePos = await Geolocator.getCurrentPosition(
-          locationSettings: locationSettings,
+          locationSettings: defaultTargetPlatform == TargetPlatform.android
+              ? AndroidSettings(
+                  accuracy: LocationAccuracy.high,
+                  distanceFilter: 0,
+                  forceLocationManager: false,
+                  intervalDuration: const Duration(seconds: 1),
+                  timeLimit: const Duration(seconds: 6),
+                )
+              : const LocationSettings(
+                  accuracy: LocationAccuracy.high,
+                  timeLimit: Duration(seconds: 6),
+                ),
         );
       } catch (_) {
-        // Fallback to direct hardware GPS on Android if fused provider timed out
-        if (defaultTargetPlatform == TargetPlatform.android) {
+        // Fallback A: Try medium accuracy (Wi-Fi/Cell) which is fast indoors
+        try {
           livePos = await Geolocator.getCurrentPosition(
-            locationSettings: AndroidSettings(
-              accuracy: LocationAccuracy.best,
-              distanceFilter: 0,
-              forceLocationManager: true,
-              intervalDuration: const Duration(seconds: 1),
-              timeLimit: const Duration(seconds: 15),
-            ),
+            locationSettings: defaultTargetPlatform == TargetPlatform.android
+                ? AndroidSettings(
+                    accuracy: LocationAccuracy.medium,
+                    distanceFilter: 0,
+                    forceLocationManager: false,
+                    timeLimit: const Duration(seconds: 4),
+                  )
+                : const LocationSettings(
+                    accuracy: LocationAccuracy.medium,
+                    timeLimit: Duration(seconds: 4),
+                  ),
           );
-        } else {
-          rethrow;
+        } catch (_) {
+          // Fallback B: If last known position was available, use it!
+          if (lastPos != null) {
+            livePos = lastPos;
+          }
         }
       }
 
-      final liveGeo = await reverseGeocode(livePos.latitude, livePos.longitude);
-      final result = RealtimeLocationData(
-        latitude: livePos.latitude,
-        longitude: livePos.longitude,
-        accuracy: livePos.accuracy,
-        address: liveGeo['address'] ?? '',
-        locality: liveGeo['locality'] ?? '',
-        city: liveGeo['city'] ?? '',
-        state: liveGeo['state'] ?? '',
-        country: liveGeo['country'] ?? '',
-        isLiveGps: true,
-        statusText: 'Live GPS Locked (±${livePos.accuracy.round()}m)',
-        timestamp: livePos.timestamp,
-      );
+      if (livePos != null) {
+        final liveGeo = await reverseGeocode(livePos.latitude, livePos.longitude);
+        final result = RealtimeLocationData(
+          latitude: livePos.latitude,
+          longitude: livePos.longitude,
+          accuracy: livePos.accuracy,
+          address: liveGeo['address'] ?? '',
+          locality: liveGeo['locality'] ?? '',
+          city: liveGeo['city'] ?? '',
+          state: liveGeo['state'] ?? '',
+          country: liveGeo['country'] ?? '',
+          isLiveGps: true,
+          statusText: 'Live GPS Locked (±${livePos.accuracy.round()}m)',
+          timestamp: livePos.timestamp,
+        );
 
-      currentLocationNotifier.value = result;
+        currentLocationNotifier.value = result;
+        isFetchingNotifier.value = false;
+        return result;
+      }
+
+      // If livePos is still null, try IP fallback
+      final ipData = await fetchIpFallback();
+      if (ipData != null) {
+        currentLocationNotifier.value = ipData;
+      }
       isFetchingNotifier.value = false;
-      return result;
+      return currentLocation;
     } catch (e) {
-      // If GPS timed out or failed, try last resort IP fallback if we don't have location yet
       if (currentLocation == null) {
         final ipData = await fetchIpFallback();
         if (ipData != null) {

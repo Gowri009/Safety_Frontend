@@ -612,6 +612,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         );
       },
+      onNavigateToToolbox: () => _handleMenuSelection('Toolbox Meeting'),
       onProfilePressed: () => _onTabSelected(7),
       onMenuPressed: () {
         _scaffoldKey.currentState?.openDrawer();

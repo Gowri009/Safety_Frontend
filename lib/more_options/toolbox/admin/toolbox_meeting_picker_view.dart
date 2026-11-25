@@ -307,7 +307,7 @@ class _ToolboxMeetingPickerViewState extends State<ToolboxMeetingPickerView> {
               if (m.chairpersonName.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 2),
-                  child: Text('Chairperson: ${m.chairpersonName}',
+                  child: Text('Conducted by: ${m.chairpersonName}',
                       style: GoogleFonts.outfit(fontSize: 12, color: const Color(0xFF64748B))),
                 ),
               const SizedBox(height: 12),
